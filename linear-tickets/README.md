@@ -13,7 +13,7 @@ setting. Expand **Full instructions and context** to read the complete original 
 
 ## Install
 
-Requires Paseo 0.8.0 or newer and Node.js 22 or newer on the daemon host.
+Requires Paseo 0.9.1 or newer and Node.js 22 or newer on the daemon host.
 
 From npm, with Paseo 0.9 or newer (the pinned package and its production
 dependencies are installed for you):
@@ -46,7 +46,8 @@ paseo plugin reload linear-tickets
    for launch-time status changes and agent access to Linear (see below).
 2. Paste it into **Connect Linear**. Alternatively, set `LINEAR_API_KEY` in the
    Paseo daemon's environment before starting the daemon.
-3. Select an assigned ticket. Preview the ticket context and choose a Paseo project.
+3. Select an assigned ticket. Preview the ticket context. When Paseo is connected to more
+   than one host, choose the **Host** the agent runs on (see below). Choose a Paseo project.
    For Git projects, select a base branch from the local or remote branches known
    to the checkout. Choose a provider, then search its models. When supported, choose the
    provider's change mode and the model's reasoning level under **Mode and reasoning**,
@@ -57,6 +58,32 @@ After an agent starts successfully, the plugin remembers that provider's model, 
 mode, and reasoning level on this host. The most recently used provider is restored the
 next time the launcher opens, and switching providers restores each provider's own choices.
 Choices that are no longer advertised by Paseo are safely ignored.
+
+## Choosing the host an agent runs on
+
+When the Paseo app is connected to more than one host, the launch form starts with a
+**Host** picker. It lists this host (the one running the plugin, which holds the Linear key
+and the plugin settings) and every other host that is currently connected. The most recently
+used host is selected again the next time, once it is connected; otherwise this host is used.
+
+On another host:
+
+- Projects, providers, models, modes and reasoning levels come from that host, and the
+  workspace and agent are created there. The other host does not need this plugin installed,
+  although the Linear ticket panel and agent badges only appear on hosts that have it.
+- The ticket is still read, the prompt built from your template, and the ticket optionally
+  marked In Progress here, with this host's Linear key.
+- Branches cannot be listed on another host. Leave **Base branch** empty to start the new
+  ticket worktree from that repository's default branch, or type a branch that exists there
+  (for example `origin/main`).
+- The `linear_ticket` tools need this host's key and files, so agents on other hosts do not
+  get them and are told to leave Linear unchanged, whatever **Agent access to Linear** says.
+- Repository mappings name this host's projects, so a launch elsewhere does not change them.
+  A mapping still preselects a project there when the project id matches, and a Linear project
+  name still matches by name.
+
+**Paseo agents** on the ticket lists linked agents from every connected host, and **Open
+agent** opens each on its own host.
 
 ## Layouts, filters and saved preferences
 
@@ -243,8 +270,8 @@ buttons) holds the plugin's per-host settings:
   and team mappings (see above).
 - **Default prompt** — replace the built-in launch prompt with a template (below).
 
-The last successful model, mode, and reasoning choices are stored in the same per-host
-settings file. They update automatically and do not need a separate settings toggle.
+The last successful model, mode, and reasoning choices, and the host the last agent started
+on, are stored in the same per-host settings file. They update automatically and do not need a separate settings toggle.
 
 ## Customizing the launch prompt
 

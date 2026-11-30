@@ -1,5 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, getSettingsRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, listIssuesRpc, launchAgentRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type ListFilter } from "./shared/contracts";
+import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, getSettingsRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, listIssuesRpc, launchAgentRpc, markInProgressRpc, prepareLaunchRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type ListFilter } from "./shared/contracts";
 import { projectBranches } from "./server/projects";
 import { LinearService, listViewKey } from "./server/linear";
 import { Launcher } from "./server/launch";
@@ -60,5 +60,10 @@ export default function contribute(server: PluginServerContext) {
     const { template, agentLinearAccess } = await settings.read();
     return launcher.start(input, paseo, { promptTemplate: template ?? undefined, markInProgress: input.markInProgress, linearAccess: agentLinearAccess });
   });
+  server.handle(prepareLaunchRpc, async (input) => {
+    const { template, agentLinearAccess } = await settings.read();
+    return launcher.prepare(input, { promptTemplate: template ?? undefined, linearAccess: agentLinearAccess });
+  });
+  server.handle(markInProgressRpc, async ({ id, requestId }) => ({ warnings: await launcher.markPrepared(id, requestId) }));
   return () => {};
 }

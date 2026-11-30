@@ -9,6 +9,7 @@ import type { PaseoApi, PaseoWorkspaceAgentCreateOptions, PaseoWorkspaceCreateOp
 import { buildContext, buildPrompt, issuePage, normalizeIssue, connection, relationships, stateHistorySpans, ticketRelations } from "./context";
 import { Credentials } from "./credentials";
 import { Launcher, safeBranchName } from "./launch";
+import { createTicketAgent } from "../shared/agent-creation";
 import { Settings, MAX_TEMPLATE_LENGTH, normalizeTemplate } from "./settings";
 import { LinearService, postGraphQL, COMMENT_QUERY, ISSUE_DETAIL_QUERY, ISSUE_NEEDS_QUERY, PROJECT_NEEDS_QUERY, LIST_ISSUES_QUERY, SEARCH_ISSUES_QUERY, VIEWER_QUERY, TEAM_STATES_QUERY, UPDATE_ISSUE_STATE_QUERY, resolveStartedState, listIssueFilter, type Post, type TeamState } from "./linear";
 import { cachedOverviewRpc, countIssuesRpc, listIssuesRpc, searchIssuesRpc } from "../shared/contracts";
@@ -42,7 +43,7 @@ const noMark = { markInProgress: async () => ({ changed: false }) };
 test("server entrypoint loads and registers valid Paseo RPC contracts", () => {
   const names: string[] = [];
   const cleanup = contribute({ handle(contract: { name: string }) { names.push(contract.name); } } as unknown as PluginServerContext);
-  assert.deepEqual(names, ["linear.status", "linear.connect", "linear.disconnect", "linear.list-issues", "linear.count-issues", "linear.cached-overview", "linear.labels", "linear.customers", "linear.search-issues", "linear.issue-context", "linear.project-branches", "linear.get-default-prompt", "linear.set-default-prompt", "linear.get-settings", "linear.set-settings", "linear.launch-agent"]);
+  assert.deepEqual(names, ["linear.status", "linear.connect", "linear.disconnect", "linear.list-issues", "linear.count-issues", "linear.cached-overview", "linear.labels", "linear.customers", "linear.search-issues", "linear.issue-context", "linear.project-branches", "linear.get-default-prompt", "linear.set-default-prompt", "linear.get-settings", "linear.set-settings", "linear.launch-agent", "linear.prepare-launch", "linear.mark-in-progress"]);
   cleanup();
 });
 
@@ -259,14 +260,14 @@ test("settings persist the template with private permissions and reset removes i
   const path = join(directory, "settings.json");
   try {
     const settings = new Settings(path);
-    assert.deepEqual(await settings.read(), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.read(), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
     const saved = await settings.save("Handle {{ticket}}\n{{context}}");
     assert.equal(saved.template, "Handle {{ticket}}\n{{context}}");
     assert.equal((await stat(path)).mode & 0o777, 0o600);
     assert.deepEqual(await settings.read(), saved);
-    assert.deepEqual(await settings.save(""), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.save(""), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
     await assert.rejects(readFile(path), { code: "ENOENT" });
-    assert.deepEqual(await settings.read(), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.read(), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
 
@@ -276,17 +277,17 @@ test("the mark-in-progress setting round-trips without disturbing the saved temp
   try {
     const settings = new Settings(path);
     await settings.patch({ markInProgress: true });
-    assert.deepEqual(await settings.read(), { template: null, markInProgress: true, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.read(), { template: null, markInProgress: true, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
     await settings.save("Handle {{ticket}}\n{{context}}");
-    assert.deepEqual(await settings.read(), { template: "Handle {{ticket}}\n{{context}}", markInProgress: true, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.read(), { template: "Handle {{ticket}}\n{{context}}", markInProgress: true, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
     // The closed-states setting round-trips the same way and never disturbs the other fields.
     await settings.patch({ showClosed: true });
-    assert.deepEqual(await settings.read(), { template: "Handle {{ticket}}\n{{context}}", markInProgress: true, showClosed: true, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.read(), { template: "Handle {{ticket}}\n{{context}}", markInProgress: true, showClosed: true, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
     // Clearing the template keeps the flags; clearing the last flag with no template removes the file.
     await settings.patch({ template: "" });
-    assert.deepEqual(await settings.read(), { template: null, markInProgress: true, showClosed: true, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.read(), { template: null, markInProgress: true, showClosed: true, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
     await settings.patch({ markInProgress: false, showClosed: false });
-    assert.deepEqual(await settings.read(), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null });
+    assert.deepEqual(await settings.read(), { template: null, markInProgress: false, showClosed: false, lastProvider: null, launchPreferences: {}, projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null });
     await assert.rejects(readFile(path), { code: "ENOENT" });
   } finally { await rm(directory, { recursive: true, force: true }); }
 });
@@ -304,7 +305,7 @@ test("settings remember the last successful launch choices per provider", async 
         codex: { model: "codex/gpt-5", modeId: "code", thinkingOptionId: "high" },
         claude: { model: "claude/sonnet" },
       },
-      projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null,
+      projectMappings: {}, agentLinearAccess: true, listView: null, lastProject: null, lastHost: null,
     });
     assert.equal((await stat(path)).mode & 0o777, 0o600);
   } finally { await rm(directory, { recursive: true, force: true }); }
@@ -868,4 +869,68 @@ test("launch marks the ticket in progress only when opted in, and demotes failur
   const mutations = calls.filter(([query]) => query === UPDATE_ISSUE_STATE_QUERY);
   assert.equal(mutations.length, 1);
   assert.deepEqual(mutations[0][1], { id: "issue-1", stateId: "ip" });
+});
+
+test("preparing a launch for another host builds the agent without Linear tools and creates nothing", async () => {
+  let fetches = 0;
+  const launcher = new Launcher({ ...noMark, detail: async () => { fetches++; return { ...detail, warnings: ["Comments could not be loaded."] }; } });
+  const prepared = await launcher.prepare({ id: "ENG-42", instructions: "Add a regression check.", requestId: input.requestId }, { promptTemplate: "Handle {{ticket}}\n{{instructions}}\n{{context}}", linearAccess: true });
+  assert.equal(fetches, 1);
+  assert.equal(prepared.title, "ENG-42: Fix the sign-in flow");
+  assert.deepEqual(prepared.labels, { "linear.issueId": "issue-1", "linear.identifier": "ENG-42", "linear.url": detail.issue.url });
+  assert.deepEqual(prepared.branchNames, ["eng-42-5f6f1154"]);
+  assert.ok(prepared.prompt.startsWith("Handle ENG-42: Fix the sign-in flow"));
+  assert.ok(prepared.prompt.includes("Add a regression check."));
+  assert.equal(parseTicketIntro(prepared.prompt)?.intro.linearAccess, false);
+  assert.equal(prepared.warnings[0], "Comments could not be loaded.");
+  assert.match(prepared.warnings[1], /only available to agents started on the host/);
+  const without = await launcher.prepare({ id: "ENG-42", instructions: "", requestId: "6f7f2265-5949-4548-a092-c4d0e4942599" }, { linearAccess: false });
+  assert.deepEqual(without.warnings, ["Comments could not be loaded."]);
+});
+
+test("a prepared launch marks its ticket in progress at most once and only for the prepared ticket", async () => {
+  let marks = 0, fetches = 0;
+  const launcher = new Launcher({ detail: async () => { fetches++; return detail; }, markInProgress: async () => { marks++; return { changed: false, note: "No In Progress state." }; } });
+  await launcher.prepare({ id: "ENG-42", instructions: "", requestId: input.requestId });
+  const [first, second] = await Promise.all([launcher.markPrepared("ENG-42", input.requestId), launcher.markPrepared("ENG-42", input.requestId)]);
+  assert.deepEqual(first, ["No In Progress state."]);
+  assert.deepEqual(second, first);
+  assert.equal(marks, 1);
+  assert.equal(fetches, 1);
+  await launcher.prepare({ id: "ENG-42", instructions: "", requestId: "7a8f3376-6a5a-4659-b1a3-d5e1f5a53aa0" });
+  await assert.rejects(launcher.markPrepared("ENG-99", "7a8f3376-6a5a-4659-b1a3-d5e1f5a53aa0"), /already been used/);
+  assert.equal(marks, 1);
+  // A request this daemon never prepared (for example after a restart) reads the ticket first.
+  await launcher.markPrepared("ENG-42", "6f7f2265-5949-4548-a092-c4d0e4942599");
+  assert.equal(fetches, 3);
+  assert.equal(marks, 2);
+});
+
+test("agents created on another host use its default branch when none is chosen and retry one branch collision", async () => {
+  const sources: unknown[] = [];
+  let calls = 0;
+  const host = {
+    workspaces: { create: async (options: PaseoWorkspaceCreateOptions) => {
+      sources.push(options.source);
+      if (++calls === 1) throw new Error("a branch named 'victor/eng-42' already exists");
+      return { agents: { create: async (agent: PaseoWorkspaceAgentCreateOptions) => {
+        assert.deepEqual(agent.config, { provider: "test/model" });
+        assert.equal(agent.requestId, input.requestId);
+        return { id: "remote-agent", capabilities: { supportsMcpServers: true } };
+      } } };
+    } },
+  } as unknown as PaseoApi;
+  let marked = 0;
+  const result = await createTicketAgent(host, {
+    project: { projectId: "remote-project", projectKind: "git", projectRootPath: "/srv/repo" },
+    branchNames: ["victor/eng-42", "victor/eng-42-5f6f1154"], requestId: input.requestId,
+    title: "ENG-42: Fix the sign-in flow", prompt: "Do it", labels: { "linear.issueId": "issue-1" },
+    config: { provider: "test/model" }, beforeAgent: async () => { marked++; return ["moved"]; },
+  });
+  assert.deepEqual(result, { agentId: "remote-agent", warnings: ["moved"], supportsMcpServers: true });
+  assert.equal(marked, 1);
+  assert.deepEqual(sources, [
+    { kind: "worktree", projectId: "remote-project", cwd: "/srv/repo", action: "branch-off", branchName: "victor/eng-42" },
+    { kind: "worktree", projectId: "remote-project", cwd: "/srv/repo", action: "branch-off", branchName: "victor/eng-42-5f6f1154" },
+  ]);
 });

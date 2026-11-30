@@ -1,9 +1,9 @@
-import type { PaseoProject } from "@getpaseo/client";
+import type { PaseoApi, PaseoProject } from "@getpaseo/client";
 import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
-import { usePaseo, useRpc } from "@getpaseo/plugin/client";
+import { getPaseoClient, useHosts, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, getSettingsRpc, listIssuesRpc, launchAgentRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type Issue, type ListFilter, type ListView, type RelatedTicket, type TicketDetail } from "../shared/contracts";
+import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, getSettingsRpc, listIssuesRpc, launchAgentRpc, markInProgressRpc, prepareLaunchRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type Issue, type ListFilter, type ListView, type RelatedTicket, type TicketDetail } from "../shared/contracts";
 import { filterIssues, formatIssueDate, formatPriority, formatRelativeDate, hasPriority, issueStatus, statusChangesText, statusCounts, type DependencyFilter, type SortDirection, type SortField } from "./issue-list";
 
 import { ChoicePicker } from "./choice-picker";
@@ -19,13 +19,20 @@ import { TicketBoard } from "./board";
 import { ListFilters, type CustomerChoice } from "./list-filters";
 import { CustomerRequests } from "./customer-requests";
 import { MappingView } from "./mapping-view";
+import { RemoteLaunches } from "./remote-launch";
+import { safeBranchName } from "../shared/agent-creation";
 
 type ThinkingOption = { id: string; label: string; description?: string; isDefault?: boolean };
 type ModelChoice = { id: string; label: string; provider: string; description?: string; thinkingOptions: ThinkingOption[]; defaultThinkingOptionId?: string };
 type ModeChoice = { id: string; label: string; description?: string; icon?: string };
-type LinkedAgent = { id: string; title: string | null; status: string; updatedAt: string };
+type LinkedAgent = { id: string; serverId: string; title: string | null; status: string; updatedAt: string };
 
 const CACHE_MAX_AGE_MS = 5 * 60_000;
+
+// Another host's API, or null while it is not online.
+function hostClient(serverId: string): PaseoApi | null {
+  try { return getPaseoClient(serverId); } catch { return null; }
+}
 
 function message(error: unknown) { return error instanceof Error ? error.message : "Something went wrong. Please try again."; }
 // Used only for request deduplication, never as a security token.
@@ -33,14 +40,29 @@ function requestId() { return "xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx".replace(/[x
   const r = Math.floor(Math.random() * 16); return (c === "x" ? r : (r & 3) | 8).toString(16);
 }); }
 
-export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfaceProps) {
+export function LinearTicketsSurface({ theme, layout, navigation, host }: PluginSurfaceProps) {
   const paseo = usePaseo();
+  // The host this plugin runs on keeps the Linear key, settings and prompt; agents can be
+  // started on any connected host.
+  const configuredHosts = useHosts();
+  const hosts = configuredHosts.some((item) => item.serverId === host.id) ? configuredHosts : [{ serverId: host.id, label: host.label, status: "online" as const }, ...configuredHosts];
+  const [targetHost, setTargetHost] = useState(host.id);
+  const remote = targetHost !== host.id;
+  const targetStatus = hosts.find((item) => item.serverId === targetHost)?.status ?? "offline";
+  const targetLabel = hosts.find((item) => item.serverId === targetHost)?.label ?? "the selected host";
+  const target = useMemo(() => !remote ? paseo : targetStatus === "online" ? hostClient(targetHost) : null, [remote, paseo, targetHost, targetStatus]);
+  const onlineHosts = hosts.filter((item) => item.serverId === host.id || item.status === "online").map((item) => item.serverId).join("\n");
+  const remoteLaunches = useRef(new RemoteLaunches()).current;
+  const [savedHost, setSavedHost] = useState<string | null>(null);
+  const restoredHost = useRef(false);
+  const [localProjects, setLocalProjects] = useState<PaseoProject[]>([]);
   const [surfaceWidth, setSurfaceWidth] = useState(0);
   const compact = layout.compact || (surfaceWidth > 0 && surfaceWidth < 760);
   const splitDetail = !compact && surfaceWidth >= 1000;
   const getBranches = useRpc(branchesRpc);
   const getStatus = useRpc(statusRpc), connect = useRpc(connectRpc), disconnect = useRpc(disconnectRpc);
   const getIssues = useRpc(listIssuesRpc), getIssuesCount = useRpc(countIssuesRpc), getCachedOverview = useRpc(cachedOverviewRpc), getDetail = useRpc(issueContextRpc), start = useRpc(launchAgentRpc);
+  const prepareLaunch = useRpc(prepareLaunchRpc), markLaunched = useRpc(markInProgressRpc);
   const searchAll = useRpc(searchIssuesRpc);
   const getTemplate = useRpc(getDefaultPromptRpc), saveTemplate = useRpc(setDefaultPromptRpc);
   const getSettings = useRpc(getSettingsRpc), saveSettings = useRpc(setSettingsRpc);
@@ -121,7 +143,7 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
   const [busy, setBusy] = useState<string | null>(null);
   const busyRef = useRef(false);
   const [error, setError] = useState<string | null>(null);
-  const [agent, setAgent] = useState<{ agentId: string; warnings: string[] } | null>(null);
+  const [agent, setAgent] = useState<{ agentId: string; serverId: string; warnings: string[] } | null>(null);
   const [linkedAgents, setLinkedAgents] = useState<LinkedAgent[]>([]);
   const [linkedAgentsLoading, setLinkedAgentsLoading] = useState(false);
   const launchRequest = useRef<{ fingerprint: string; id: string } | null>(null);
@@ -165,16 +187,24 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
     }
   };
 
+  // Only the newest load applies, so a slow answer from the previous host cannot replace this one.
+  const optionsRequest = useRef(0);
   const loadOptions = useCallback(async () => {
+    const request = ++optionsRequest.current;
+    const current = () => request === optionsRequest.current;
     setOptionsLoading(true); setOptionsError(null);
     try {
+      if (!target) {
+        setProjects([]); setModels([]); setModes({});
+        throw new Error(`${targetLabel} is not connected. Reconnect it in Paseo or choose another host.`);
+      }
       const [spaces, choices] = await Promise.all([
-        paseo.projects.list().then((result) => result.projects),
+        target.projects.list().then((result) => result.projects),
         (async () => {
-          const available = await paseo.providers.listAvailable();
+          const available = await target.providers.listAvailable();
           if (available.error) throw new Error(available.error);
           const results = await Promise.allSettled(available.providers.filter((p) => p.available).map(async (p) => {
-            const [modelResult, modeResult] = await Promise.allSettled([paseo.providers.listModels(p.provider), paseo.providers.listModes(p.provider)]);
+            const [modelResult, modeResult] = await Promise.allSettled([target.providers.listModels(p.provider), target.providers.listModes(p.provider)]);
             if (modelResult.status === "rejected") throw modelResult.reason;
             if (modelResult.value.error) throw new Error(modelResult.value.error);
             const models = (modelResult.value.models ?? []).filter((model) => model.isSelectable !== false).map((model) => ({
@@ -186,24 +216,26 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
           }));
           const models = results.flatMap((result) => result.status === "fulfilled" ? result.value.models : []);
           const modes = Object.fromEntries(results.flatMap((result) => result.status === "fulfilled" ? [[result.value.provider, result.value.modes]] : []));
-          if (results.some((result) => result.status === "rejected")) setOptionsError("Some agent models could not be loaded. Retry to refresh them.");
+          if (results.some((result) => result.status === "rejected") && current()) setOptionsError("Some agent models could not be loaded. Retry to refresh them.");
           return { models, modes };
         })(),
       ]);
+      if (!current()) return;
       setProjects(spaces); setModels(choices.models); setModes(choices.modes);
+      if (!remote) setLocalProjects(spaces);
       setProjectId((current) => spaces.some((p) => p.projectId === current) ? current : "");
       setProviderGroup((current) => choices.models.some((m) => m.provider === current) ? current : "");
       setProvider((current) => choices.models.some((m) => m.id === current) ? current : "");
-    } catch (error) { setOptionsError(message(error)); }
-    finally { setOptionsLoading(false); }
-  }, [paseo]);
+    } catch (error) { if (current()) setOptionsError(message(error)); }
+    finally { if (current()) setOptionsLoading(false); }
+  }, [target, targetLabel, remote]);
 
   // Settings come first: the saved sort and filters decide which tickets are requested.
   const applySettings = useCallback((value: Awaited<ReturnType<typeof getSettings>>) => {
     setMarkInProgress(value.markInProgress); setShowClosed(value.showClosed);
     setLaunchPreferences(value.launchPreferences); setLastProvider(value.lastProvider);
     setProjectMappings(value.projectMappings); setAgentLinearAccess(value.agentLinearAccess);
-    setLastProject(value.lastProject);
+    setLastProject(value.lastProject); setSavedHost(value.lastHost);
     const saved = value.listView;
     if (saved) {
       setLayoutMode(saved.layout); setDateField(saved.sortField); setDateDirection(saved.sortDirection);
@@ -232,8 +264,24 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
         } else if (!cached?.counts) void refreshCounts();
       }
     });
-    void loadOptions();
-  }, [getStatus, getSettings, applySettings, getCachedOverview, loadIssues, loadOptions, refreshCounts]);
+  }, [getStatus, getSettings, applySettings, getCachedOverview, loadIssues, refreshCounts]);
+  // Projects and models come from the host the agent will run on.
+  useEffect(() => { void loadOptions(); }, [loadOptions]);
+  // Start on the host used last, once it is connected; a host that is gone or offline falls back to this one.
+  useEffect(() => {
+    if (restoredHost.current || !settingsLoaded) return;
+    const saved = savedHost ? hosts.find((item) => item.serverId === savedHost) : undefined;
+    if (saved && (saved.status === "idle" || saved.status === "connecting")) return;
+    restoredHost.current = true;
+    if (saved && saved.serverId !== targetHost && saved.status === "online") chooseHost(saved.serverId);
+  });
+  // Repository mappings point at this host's projects, even while agents go elsewhere.
+  useEffect(() => {
+    if (!remote || view !== "mappings") return;
+    let cancelled = false;
+    void paseo.projects.list().then((result) => { if (!cancelled) setLocalProjects(result.projects); }, () => {});
+    return () => { cancelled = true; };
+  }, [paseo, remote, view]);
 
   // Remember the sort and filters on this host whenever they change.
   const listView: ListView = useMemo(() => ({ layout: layoutMode, sortField: dateField, sortDirection: dateDirection, status, dependency, filter }), [layoutMode, dateField, dateDirection, status, dependency, filter]);
@@ -288,38 +336,46 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
     return () => { cancelled = true; };
   }, [selected, getDetail, detailVersion]);
 
+  // Agents started from this ticket on every connected host, newest first.
+  const linkedHosts = useMemo(() => onlineHosts.split("\n").flatMap((serverId) => {
+    const api = serverId === host.id ? paseo : hostClient(serverId);
+    return api ? [{ serverId, api }] : [];
+  }), [onlineHosts, host.id, paseo]);
   useEffect(() => {
     let cancelled = false;
     setLinkedAgents([]);
     if (!selected) { setLinkedAgentsLoading(false); return; }
     setLinkedAgentsLoading(true);
-    void paseo.agents.list({
+    void Promise.allSettled(linkedHosts.map(({ serverId, api }) => api.agents.list({
       filter: { labels: { "linear.issueId": selected.id }, includeArchived: false },
       sort: [{ key: "updated_at", direction: "desc" }],
       page: { limit: 20 },
-    }).then((result) => {
-      if (!cancelled) setLinkedAgents(result.entries.map(({ agent }) => ({ id: agent.id, title: agent.title, status: agent.status, updatedAt: agent.updatedAt })));
-    }, () => { if (!cancelled) setLinkedAgents([]); })
-      .finally(() => { if (!cancelled) setLinkedAgentsLoading(false); });
+    }).then((result) => result.entries.map(({ agent }) => ({ id: agent.id, serverId, title: agent.title, status: agent.status, updatedAt: agent.updatedAt }))))).then((results) => {
+      if (cancelled) return;
+      const found = results.flatMap((result) => result.status === "fulfilled" ? result.value : []);
+      setLinkedAgents(found.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt)));
+    }).finally(() => { if (!cancelled) setLinkedAgentsLoading(false); });
     return () => { cancelled = true; };
-  }, [paseo, selected]);
+  }, [linkedHosts, selected]);
 
   useEffect(() => {
     if (!selected) return;
-    return paseo.agents.subscribe((update) => {
+    const same = (item: LinkedAgent, serverId: string, id: string) => item.serverId === serverId && item.id === id;
+    const unsubscribe = linkedHosts.map(({ serverId, api }) => api.agents.subscribe((update) => {
       if (update.kind === "remove") {
-        setLinkedAgents((previous) => previous.filter((item) => item.id !== update.agentId));
+        setLinkedAgents((previous) => previous.filter((item) => !same(item, serverId, update.agentId)));
         return;
       }
       const linkedIssueId = update.agent.labels?.["linear.issueId"];
       if (update.agent.archivedAt || linkedIssueId !== selected.id) {
-        setLinkedAgents((previous) => previous.filter((item) => item.id !== update.agent.id));
+        setLinkedAgents((previous) => previous.filter((item) => !same(item, serverId, update.agent.id)));
         return;
       }
-      const linked = { id: update.agent.id, title: update.agent.title, status: update.agent.status, updatedAt: update.agent.updatedAt };
-      setLinkedAgents((previous) => [linked, ...previous.filter((item) => item.id !== linked.id)]);
-    });
-  }, [paseo, selected]);
+      const linked = { id: update.agent.id, serverId, title: update.agent.title, status: update.agent.status, updatedAt: update.agent.updatedAt };
+      setLinkedAgents((previous) => [linked, ...previous.filter((item) => !same(item, serverId, linked.id))]);
+    }));
+    return () => { for (const stop of unsubscribe) stop(); };
+  }, [linkedHosts, selected]);
 
   // Workspace-wide search: a short pause after typing, then Linear's own search over every
   // team the key can see. Results render in their own section, de-duplicated against the
@@ -342,7 +398,8 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
   useEffect(() => {
     let cancelled = false;
     setBranches([]); setDefaultBranch(null); setBranchesFor(null); setBaseBranch(""); setBranchesError(null);
-    if (!project || project.projectKind !== "git") { setBranchesLoading(false); setBranchesFor(projectId); return; }
+    // Another host's branches cannot be listed: its repository default is used unless one is typed.
+    if (!project || project.projectKind !== "git" || remote) { setBranchesLoading(false); setBranchesFor(projectId); return; }
     setBranchesLoading(true);
     void getBranches({ projectId: project.projectId }).then((result) => {
       if (cancelled) return;
@@ -351,12 +408,12 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
     }, (error) => { if (!cancelled) setBranchesError(message(error)); })
       .finally(() => { if (!cancelled) setBranchesLoading(false); });
     return () => { cancelled = true; };
-  }, [project?.projectId, project?.projectKind, project?.projectRootPath, getBranches, branchesVersion]);
+  }, [project?.projectId, project?.projectKind, project?.projectRootPath, getBranches, branchesVersion, remote]);
   useEffect(() => {
     if (!wantedBranch || branchesLoading || branchesFor !== projectId) return;
     setWantedBranch(null);
-    setBaseBranch(mappedBaseBranch(wantedBranch.branch, branches, defaultBranch));
-  }, [wantedBranch, branchesLoading, branchesFor, projectId, branches, defaultBranch]);
+    if (!remote) setBaseBranch(mappedBaseBranch(wantedBranch.branch, branches, defaultBranch));
+  }, [wantedBranch, branchesLoading, branchesFor, projectId, branches, defaultBranch, remote]);
   const mappingSource: MappingSource | null = detail ? { projectId: detail.projectId, projectName: detail.issue.project, teamId: detail.teamId, teamName: detail.issue.team, labels: detail.issue.labelInfo ?? [] } : null;
   useEffect(() => {
     if (!detail || !mappingSource || detail.issue.id !== selected?.id || !settingsLoaded || optionsLoading || mappedFor.current === selected.id) return;
@@ -391,8 +448,9 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
       setThinkingOptionId(selectedModel?.defaultThinkingOptionId ?? thinkingOptions.find((option) => option.isDefault)?.id ?? "");
     }
   }, [selectedModel?.defaultThinkingOptionId, provider, thinkingOptionId, thinkingOptions]);
-  const canLaunch = Boolean(detail && project && provider && !optionsLoading && !branchesLoading
-    && (project.projectKind !== "git" || (baseBranch && !branchesError)));
+  const typedBranchInvalid = remote && Boolean(baseBranch.trim()) && !safeBranchName(baseBranch);
+  const canLaunch = Boolean(detail && project && provider && target && !optionsLoading && !branchesLoading
+    && (project.projectKind !== "git" || (remote ? !typedBranchInvalid : baseBranch && !branchesError)));
 
   const t = useMemo(() => tokensFor(theme, { ...layout, compact }), [theme, layout, compact]);
   const colors = t.colors;
@@ -417,8 +475,10 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
     ...detail.relations.subissues.map((ticket) => ({ ...ticket, relationLabel: "Subissue" })),
     ...detail.relations.related.map((ticket) => ({ ...ticket, relationLabel: ticket.direction })),
   ] : [];
-  const missingRequirement = !project ? "Choose a project"
-    : project.projectKind === "git" && !baseBranch ? "Choose a base branch"
+  const missingRequirement = !target ? `${targetLabel} is not connected`
+    : !project ? "Choose a project"
+    : project.projectKind === "git" && !remote && !baseBranch ? "Choose a base branch"
+    : typedBranchInvalid ? "Enter a valid base branch name, or leave it empty"
       : !provider ? "Choose a model"
         : optionsLoading || branchesLoading ? "Loading choices…"
           : !detail ? "Loading ticket details…" : "";
@@ -439,6 +499,12 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
     dependencyRef.current = value; setDependency(value); setIssues([]); setCursor(null);
     void run("Loading tickets", async () => { await loadIssues(undefined, { status: statusRef.current, dependency: value }); });
   };
+  // Project ids differ between hosts, so the ticket's mapping is resolved again for the new one.
+  function chooseHost(serverId: string) {
+    setTargetHost(serverId); launchRequest.current = null;
+    setOptionsLoading(true); setProjects([]); setModels([]); setModes({}); setProjectId(""); setBaseBranch(""); setBranches([]);
+    mappedFor.current = null; setWantedBranch(null); setMappingReason(null);
+  }
   const choose = (issue: Issue) => {
     setSelected(issue); setAgent(null); setError(null); setInstructions(""); launchRequest.current = null;
     mappedFor.current = null; setWantedBranch(null); setMappingReason(null);
@@ -451,24 +517,31 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
   });
   const launch = () => void run("Starting agent", async () => {
     if (!selected || !canLaunch) return;
-    const fingerprint = JSON.stringify([selected.id, projectId, baseBranch, provider, modeId, thinkingOptionId, instructions, markInProgress]);
+    const fingerprint = JSON.stringify([targetHost, selected.id, projectId, baseBranch, provider, modeId, thinkingOptionId, instructions, markInProgress]);
     if (launchRequest.current?.fingerprint !== fingerprint) launchRequest.current = { fingerprint, id: requestId() };
-    const result = await start({ id: selected.id, projectId, baseBranch: project?.projectKind === "git" ? baseBranch : undefined, provider, modeId: modeId || undefined, thinkingOptionId: thinkingOptionId || undefined, instructions, markInProgress, requestId: launchRequest.current.id });
-    setAgent(result);
+    const launchedOn = targetHost;
+    const result = remote && target
+      ? await remoteLaunches.launch(target, { prepare: prepareLaunch, markInProgress: markLaunched }, {
+        id: selected.id, projectId, baseBranch: baseBranch.trim(), instructions, markInProgress, requestId: launchRequest.current.id,
+        config: { provider, ...(modeId ? { modeId } : {}), ...(thinkingOptionId ? { thinkingOptionId } : {}) },
+      })
+      : await start({ id: selected.id, projectId, baseBranch: project?.projectKind === "git" ? baseBranch : undefined, provider, modeId: modeId || undefined, thinkingOptionId: thinkingOptionId || undefined, instructions, markInProgress, requestId: launchRequest.current.id });
+    setAgent({ ...result, serverId: launchedOn });
     const launchPreference = { model: provider, ...(modeId ? { modeId } : {}), ...(thinkingOptionId ? { thinkingOptionId } : {}) };
     setLaunchPreferences((previous) => ({ ...previous, [providerGroup]: launchPreference }));
     setLastProvider(providerGroup);
     // One patch per launch: the model choice and the project mapping are saved together.
     // A label mapping already decides this ticket; remembering its project too would only add noise.
-    const key = mappingSource && mappingReason !== "label" ? mappingKey(mappingSource) : null;
+    // Mappings name this host's projects, so a launch elsewhere does not overwrite them.
+    const key = mappingSource && mappingReason !== "label" && !remote ? mappingKey(mappingSource) : null;
     const projectMapping = key && mappingSource ? { key, projectId, label: mappingLabel(mappingSource), ...(project?.projectKind === "git" && baseBranch ? { baseBranch } : {}) } : undefined;
-    const recent = { projectId, ...(project?.projectKind === "git" && baseBranch ? { baseBranch } : {}) };
-    setLastProject(recent);
-    void saveSettings({ launchPreference: { provider: providerGroup, ...launchPreference }, lastProject: recent, ...(projectMapping ? { projectMapping } : {}) })
+    const recent = { projectId, ...(project?.projectKind === "git" && baseBranch.trim() ? { baseBranch: baseBranch.trim() } : {}) };
+    setLastProject(recent); setSavedHost(launchedOn);
+    void saveSettings({ launchPreference: { provider: providerGroup, ...launchPreference }, lastProject: recent, lastHost: launchedOn, ...(projectMapping ? { projectMapping } : {}) })
       .then((saved) => setProjectMappings(saved.projectMappings), () => {
         setOptionsError("Agent started, but its model and project choices could not be remembered.");
       });
-    setLinkedAgents((previous) => previous.some((item) => item.id === result.agentId) ? previous : [{ id: result.agentId, title: `${selected.identifier}: ${selected.title}`, status: "initializing", updatedAt: new Date().toISOString() }, ...previous]);
+    setLinkedAgents((previous) => previous.some((item) => item.id === result.agentId && item.serverId === launchedOn) ? previous : [{ id: result.agentId, serverId: launchedOn, title: `${selected.identifier}: ${selected.title}`, status: "initializing", updatedAt: new Date().toISOString() }, ...previous]);
   });
   const copyContext = () => {
     if (!detail) return;
@@ -657,7 +730,7 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
         })} />}
       </View>}
 
-      {view === "mappings" ? <MappingView t={t} projects={projects} labels={workspaceLabels} labelsLoading={labelsLoading} labelsError={labelsError} onRetryLabels={() => setLabelsVersion((value) => value + 1)}
+      {view === "mappings" ? <MappingView t={t} projects={remote ? localProjects : projects} labels={workspaceLabels} labelsLoading={labelsLoading} labelsError={labelsError} onRetryLabels={() => setLabelsVersion((value) => value + 1)}
         mappings={projectMappings} disabled={Boolean(busy)} onBack={() => setView("settings")}
         onSave={async (key, mapping) => { setProjectMappings((await saveSettings({ projectMapping: { key, ...mapping } })).projectMappings); }}
         onForget={async (key) => { setProjectMappings((await saveSettings({ forgetProjectMapping: key })).projectMappings); }} />
@@ -716,12 +789,12 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
 
             {(linkedAgentsLoading || linkedAgents.length > 0) && <View style={{ gap: 8 }}>
               <FieldLabel title="Paseo agents" icon="Bot" hint={linkedAgentsLoading ? "loading linked agents…" : `${linkedAgents.length} linked`} t={t} />
-              {linkedAgents.slice(0, 4).map((linked) => <View key={linked.id} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+              {linkedAgents.slice(0, 4).map((linked) => <View key={`${linked.serverId}:${linked.id}`} style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
                 <View style={{ flex: 1, minWidth: 180 }}>
                   <Text numberOfLines={1} style={t.strong}>{linked.title || `Agent ${linked.id.slice(0, 8)}`}</Text>
-                  <Text style={t.muted}>{linked.status} · {formatRelativeDate(linked.updatedAt)}</Text>
+                  <Text style={t.muted}>{[linked.status, formatRelativeDate(linked.updatedAt), hosts.length > 1 ? hosts.find((item) => item.serverId === linked.serverId)?.label : ""].filter(Boolean).join(" · ")}</Text>
                 </View>
-                {navigation ? <Button title="Open agent" icon="ArrowUpRight" size="sm" onPress={() => navigation.openAgent({ agentId: linked.id })} /> : <Text selectable style={t.mono}>{linked.id}</Text>}
+                {navigation ? <Button title="Open agent" icon="ArrowUpRight" size="sm" onPress={() => navigation.openAgent({ agentId: linked.id, serverId: linked.serverId })} /> : <Text selectable style={t.mono}>{linked.id}</Text>}
               </View>)}
             </View>}
 
@@ -749,7 +822,7 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
             <SectionHeading title="Agent started" subtitle="The first message includes the ticket card and full context." icon="CircleCheck" t={t} />
             {agent.warnings.map((warning) => <Callout key={warning} t={t} message={warning} />)}
             {navigation
-              ? <Button title="Open agent" icon="ArrowUpRight" primary stretch onPress={() => navigation.openAgent({ agentId: agent.agentId })} />
+              ? <Button title="Open agent" icon="ArrowUpRight" primary stretch onPress={() => navigation.openAgent({ agentId: agent.agentId, serverId: agent.serverId })} />
               : <Text selectable style={t.mono}>Agent ID: {agent.agentId}</Text>}
             <Button title="Start another agent" icon="RotateCcw" onPress={() => { setAgent(null); launchRequest.current = null; }} />
           </View> : <View style={{ ...t.card, gap: 14, flex: splitDetail ? 1 : undefined, width: splitDetail ? undefined : "100%", minWidth: 0 }}>
@@ -757,6 +830,16 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
             {optionsError && <Callout t={t} message={optionsError} action={<Button title="Reload" icon="RefreshCw" size="sm" onPress={() => void loadOptions()} />} />}
 
             <SectionHeading title="1. Workspace" subtitle="Choose where the agent will work." icon="Folder" t={t} />
+            {hosts.length > 1 && <>
+              <FieldLabel title="Host" icon="Server" hint="the machine the agent runs on" t={t} />
+              <ChoicePicker label="Hosts" icon="Server" placeholder="Choose a host" value={targetHost} t={t} disabled={Boolean(busy)}
+                options={hosts.filter((item) => item.serverId === host.id || item.serverId === targetHost || item.status === "online").map((item) => ({
+                  id: item.serverId, label: item.label,
+                  description: item.serverId === host.id ? "This host · holds the Linear key and settings" : item.status === "online" ? "Connected" : item.status === "connecting" ? "Connecting…" : "Not connected",
+                }))}
+                onChange={(id) => { restoredHost.current = true; if (id !== targetHost) chooseHost(id); }} />
+              {remote && <Text style={t.muted}>Projects and models come from {targetLabel}. The ticket is still read with this host's Linear key and settings.</Text>}
+            </>}
             <FieldLabel title="Workspace" icon="Folder" hint="where the agent runs" t={t} />
             <ChoicePicker label="Projects" icon="Folder" placeholder="Choose a project" options={projects.map((item) => ({ id: item.projectId, label: item.projectCustomName || item.projectDisplayName, description: item.projectRootPath }))}
               value={projectId} onChange={(id) => { mappedFor.current = selected?.id ?? null; setWantedBranch(null); setMappingReason(null); if (id !== projectId) { setProjectId(id); setBaseBranch(""); setBranches([]); } }} t={t} disabled={Boolean(busy) || optionsLoading} />
@@ -765,7 +848,14 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
                 : `${mappingReason === "saved" ? `Last used for ${mappingSource ? mappingLabel(mappingSource) : "this Linear project"}.` : "Matched by the Linear project name."} Starting an agent remembers the project you choose.`}</Text>}
             {mappingReason !== "label" && mappingLabels.length > 1 && <Text style={t.muted}>Labels {mappingLabels.join(", ")} map to different projects, so none was preselected from them.</Text>}
             {!optionsLoading && !projects.length && <Callout t={t} tone="info" message="Open a project in Paseo, then reload the choices." />}
-            {project?.projectKind === "git" && <>
+            {project?.projectKind === "git" && remote && <>
+              <FieldLabel title="Base branch" icon="GitBranch" hint="optional" t={t} />
+              <TextInput accessibilityLabel="Base branch on the selected host" editable={!busy} value={baseBranch} onChangeText={(value) => { mappedFor.current = selected?.id ?? null; setMappingReason(null); setBaseBranch(value); }}
+                autoCapitalize="none" autoCorrect={false} placeholder="Repository default branch" placeholderTextColor={colors.foregroundMuted} style={t.input} />
+              {typedBranchInvalid && <Callout t={t} tone="danger" message="This is not a valid Git branch name." />}
+              <Text style={t.muted}>Creates a new ticket branch in its own worktree on {targetLabel}. Branches on another host cannot be listed here: leave this empty to start from the repository's default branch, or type a branch that exists there, such as origin/main.</Text>
+            </>}
+            {project?.projectKind === "git" && !remote && <>
               <FieldLabel title="Base branch" icon="GitBranch" hint="new worktree starts here" t={t} />
               <ChoicePicker label="Branches" icon="GitBranch" placeholder="Choose a base branch" options={branches} value={baseBranch} onChange={(id) => { mappedFor.current = selected?.id ?? null; setWantedBranch(null); setMappingReason(null); setBaseBranch(id); }} t={t} disabled={Boolean(busy) || branchesLoading} />
               {branchesLoading && <ActivityIndicator color={colors.accent} />}
@@ -820,7 +910,9 @@ export function LinearTicketsSurface({ theme, layout, navigation }: PluginSurfac
             <View style={{ backgroundColor: colors.surface0, borderRadius: t.radius.md, padding: 16, marginTop: 4, gap: 12 }}>
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
                 <Icon name={agentLinearAccess ? "KeyRound" : "Lock"} size={16} color={colors.foregroundMuted} />
-                <Text style={{ ...t.muted, flex: 1 }}>{agentLinearAccess ? "Linear tools enabled: the agent can comment, update status, and attach links to this ticket." : "Linear access disabled: the agent is instructed to leave Linear unchanged unless you ask."}</Text>
+                <Text style={{ ...t.muted, flex: 1 }}>{agentLinearAccess && !remote ? "Linear tools enabled: the agent can comment, update status, and attach links to this ticket."
+                  : agentLinearAccess ? `Linear tools need this host's key, so the agent on ${targetLabel} is instructed to leave Linear unchanged unless you ask.`
+                    : "Linear access disabled: the agent is instructed to leave Linear unchanged unless you ask."}</Text>
               </View>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
                 <Icon name={canLaunch ? "CircleCheck" : "CircleDashed"} size={14} color={canLaunch ? colors.statusSuccess : colors.foregroundMuted} />

@@ -1,15 +1,33 @@
 import type { PaseoApi } from "@getpaseo/client";
 import type { RpcInput } from "@getpaseo/plugin";
-import { launchAgentRpc, type TicketDetail } from "../shared/contracts";
+import { launchAgentRpc, prepareLaunchRpc, type TicketDetail } from "../shared/contracts";
 import { ticketIntroMarker, ticketIntroSchema } from "../shared/ticket-intro";
 import { buildPrompt } from "./context";
 import type { LinearService } from "./linear";
 import { findProject, readBranches } from "./projects";
+import { createTicketAgent, safeBranchName, ticketAgentTitle, ticketBranchNames } from "../shared/agent-creation";
+
+export { safeBranchName };
 import { TICKET_MCP_NAME, ticketMcpServer, writeTicketMcpScript } from "./ticket-mcp";
 
 type Start = RpcInput<typeof launchAgentRpc>;
+type Prepare = RpcInput<typeof prepareLaunchRpc>;
+type Prepared = TicketAgentPlan & { warnings: string[] };
+const MAX_PREPARED = 50;
 type Result = { agentId: string; warnings: string[] };
 type Options = { promptTemplate?: string; markInProgress?: boolean; linearAccess?: boolean };
+
+export type TicketAgentPlan = { title: string; prompt: string; labels: Record<string, string>; branchNames: string[] };
+
+// Everything about the new agent that comes from the ticket, independent of the host it runs on.
+export function ticketAgentPlan(detail: TicketDetail, instructions: string, requestId: string, options: Options = {}): TicketAgentPlan {
+  return {
+    title: ticketAgentTitle(detail.issue.identifier, detail.issue.title),
+    prompt: ticketLaunchPrompt(detail, instructions, options),
+    labels: { "linear.issueId": detail.issue.id, "linear.identifier": detail.issue.identifier, "linear.url": detail.issue.url },
+    branchNames: ticketBranchNames(safeBranchName(detail.issue.branchName), detail.issue.identifier, requestId),
+  };
+}
 
 export function ticketLaunchPrompt(detail: TicketDetail, instructions: string, options: Options = {}): string {
   const prompt = buildPrompt(detail, instructions, options.promptTemplate, options.linearAccess ?? false);
@@ -18,28 +36,12 @@ export function ticketLaunchPrompt(detail: TicketDetail, instructions: string, o
   return intro.success ? `${prompt}\n\n${ticketIntroMarker(intro.data)}` : prompt;
 }
 
-// Linear computes the branch name with the workspace's branch-format setting, so it is
-// the name users expect — but a stored value is not guaranteed to be a safe git ref.
-const UNSAFE_BRANCH_CHARS = "~^:?*[]\\";
-export function safeBranchName(value: unknown): string | null {
-  if (typeof value !== "string") return null;
-  const name = value.trim();
-  if (!name || name.length > 250 || /\s/.test(name)) return null;
-  if (name.includes("..") || name.includes("@{") || name.endsWith(".lock")) return null;
-  if (name.startsWith("/") || name.startsWith(".") || name.endsWith("/") || name.endsWith(".")) return null;
-  if ([...name].some((char) => char.charCodeAt(0) < 0x20 || UNSAFE_BRANCH_CHARS.includes(char))) return null;
-  return name;
-}
-
-// A failed worktree create that names an existing branch is the only workspace failure
-// worth retrying: git reports it as "a branch named '<name>' already exists".
-function isBranchCollision(error: unknown): boolean {
-  return error instanceof Error && /already exists/i.test(error.message);
-}
-
 export class Launcher {
   private readonly requests = new Map<string, { fingerprint: string; result: Promise<Result> }>();
   private readonly active = new Map<string, Promise<Result>>();
+  // Launches on another host: the ticket each request prepared, and its one status change.
+  private readonly prepared = new Map<string, { id: string; detail: Pick<TicketDetail, "issue" | "teamId"> }>();
+  private readonly marked = new Map<string, Promise<string[]>>();
 
   constructor(
     private readonly linear: Pick<LinearService, "detail" | "markInProgress">,
@@ -90,57 +92,57 @@ export class Launcher {
     // Written before any creation so a failure here cannot leave a half-launched ticket.
     const mcpServers = options.linearAccess ? { [TICKET_MCP_NAME]: ticketMcpServer(await this.ticketScript(), detail.issue.id) } : undefined;
     onCreate();
-    const title = `${detail.issue.identifier}: ${detail.issue.title}`.slice(0, 60);
-    const slug = detail.issue.identifier.toLowerCase().replace(/[^a-z0-9-]/g, "-").slice(0, 40) || "ticket";
-    // Prefer Linear's canonical branch name. Unlike the synthesized fallback it carries no
-    // request suffix, so a second launch of the same ticket would collide: retry exactly
-    // once with the short request-id suffix before surfacing any other failure.
-    const canonical = safeBranchName(detail.issue.branchName);
-    const fallback = `${slug}-${input.requestId.slice(0, 8)}`;
-    const branchNames = project.projectKind === "git" ? (canonical ? [canonical, `${canonical}-${input.requestId.slice(0, 8)}`] : [fallback]) : [fallback];
-    let workspace;
-    for (let attempt = 0; ; attempt++) {
-      try {
-        workspace = await paseo.workspaces.create({
-          title,
-          // A distinct request id keeps the suffixed retry from being deduplicated as the failed create.
-          requestId: `${input.requestId}-workspace${attempt ? "-retry" : ""}`,
-          source: project.projectKind === "git"
-            ? { kind: "worktree", projectId: project.projectId, cwd: project.projectRootPath, action: "branch-off", baseBranch: input.baseBranch, branchName: branchNames[attempt] }
-            : { kind: "directory", projectId: project.projectId, path: project.projectRootPath },
-        });
-        break;
-      } catch (error) {
-        if (project.projectKind !== "git" || attempt >= branchNames.length - 1 || !isBranchCollision(error)) {
-          throw new Error("Workspace creation could not be confirmed. Check this project's workspaces before reopening the ticket to try again.");
-        }
-      }
-    }
-    const warnings = [...detail.warnings];
-    if (options.markInProgress) {
-      // Best-effort, and before the agent exists so its own set_status calls always come
-      // after this one. A failed transition only warns; the request dedupe above keeps a
-      // retried identical launch from re-running it.
-      try {
-        const outcome = await this.linear.markInProgress(detail.issue, detail.teamId);
-        if (!outcome.changed && outcome.note) warnings.push(outcome.note);
-      } catch (error) {
-        warnings.push(`Could not mark the ticket in progress: ${error instanceof Error ? error.message : "unknown error"}`);
-      }
-    }
-    const agent = await workspace.agents.create({
-      config: { provider: input.provider, modeId: input.modeId, thinkingOptionId: input.thinkingOptionId, ...(mcpServers ? { mcpServers } : {}) },
-      title,
-      prompt: ticketLaunchPrompt(detail, input.instructions, options),
+    const plan = ticketAgentPlan(detail, input.instructions, input.requestId, options);
+    const agent = await createTicketAgent(paseo, {
+      ...plan,
+      project,
+      ...(project.projectKind === "git" ? { baseBranch: input.baseBranch } : {}),
       requestId: input.requestId,
-      clientMessageId: input.requestId,
-      labels: { "linear.issueId": detail.issue.id, "linear.identifier": detail.issue.identifier, "linear.url": detail.issue.url },
-    }).catch(() => {
-      throw new Error("Agent creation could not be confirmed. Check the workspace's agents before reopening this ticket to try again.");
+      config: { provider: input.provider, modeId: input.modeId, thinkingOptionId: input.thinkingOptionId, ...(mcpServers ? { mcpServers } : {}) },
+      beforeAgent: options.markInProgress ? () => this.markInProgress(detail) : undefined,
     });
-    if (mcpServers && agent.capabilities?.supportsMcpServers === false) {
+    const warnings = [...detail.warnings, ...agent.warnings];
+    if (mcpServers && agent.supportsMcpServers === false) {
       warnings.push("This provider does not load MCP servers, so the agent has no Linear tools. It was still told about them; choose another provider to let it update the ticket.");
     }
-    return { agentId: agent.id, warnings };
+    return { agentId: agent.agentId, warnings };
+  }
+
+  // A launch on another host: the client creates the workspace and agent through that host's
+  // API, so this host only reads the ticket and builds the prompt. The ticket's Linear tools
+  // need this host's key and files, so those agents are told to leave Linear unchanged.
+  async prepare(input: Prepare, options: Options = {}): Promise<Prepared> {
+    const detail = await this.linear.detail(input.id);
+    const plan = ticketAgentPlan(detail, input.instructions, input.requestId, { ...options, linearAccess: false });
+    this.prepared.delete(input.requestId);
+    this.prepared.set(input.requestId, { id: input.id, detail: { issue: detail.issue, teamId: detail.teamId } });
+    while (this.prepared.size > MAX_PREPARED) this.prepared.delete(this.prepared.keys().next().value!);
+    const warnings = [...detail.warnings];
+    if (options.linearAccess) warnings.push("Linear tools are only available to agents started on the host that holds the Linear key, so this agent was told to leave Linear unchanged.");
+    return { ...plan, warnings };
+  }
+
+  // Runs at most once per launch request, so a retried launch cannot move the ticket twice.
+  markPrepared(id: string, requestId: string): Promise<string[]> {
+    const prior = this.marked.get(requestId);
+    if (prior) return prior;
+    const prepared = this.prepared.get(requestId);
+    if (prepared && prepared.id !== id) return Promise.reject(new Error("This launch request has already been used. Reopen the ticket to start another agent."));
+    const result = (prepared ? Promise.resolve(prepared.detail) : this.linear.detail(id)).then((detail) => this.markInProgress(detail));
+    this.marked.set(requestId, result);
+    while (this.marked.size > MAX_PREPARED) this.marked.delete(this.marked.keys().next().value!);
+    void result.catch(() => this.marked.delete(requestId));
+    return result;
+  }
+
+  // Best-effort, and before the agent exists so its own set_status calls always come after
+  // this one. A failed transition only warns; request dedupe keeps a retry from re-running it.
+  async markInProgress(detail: Pick<TicketDetail, "issue" | "teamId">): Promise<string[]> {
+    try {
+      const outcome = await this.linear.markInProgress(detail.issue, detail.teamId);
+      return !outcome.changed && outcome.note ? [outcome.note] : [];
+    } catch (error) {
+      return [`Could not mark the ticket in progress: ${error instanceof Error ? error.message : "unknown error"}`];
+    }
   }
 }

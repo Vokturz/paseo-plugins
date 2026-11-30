@@ -1,5 +1,5 @@
 {
   "id": "linear-tickets",
-  "requirements": { "paseo": ">=0.8.0" },
+  "requirements": { "paseo": ">=0.9.1" },
   "build": [["npm", "ci", "--include=dev"]]
 }

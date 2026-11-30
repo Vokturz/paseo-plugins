@@ -18,6 +18,7 @@ export type PluginSettings = {
   agentLinearAccess: boolean;
   listView: ListView | null;
   lastProject: LastProject | null;
+  lastHost: string | null;
 };
 
 export type LastProject = { projectId: string; baseBranch?: string };
@@ -32,6 +33,7 @@ type SettingsFile = {
   agentLinearAccess?: boolean;
   listView?: unknown;
   lastProject?: unknown;
+  lastHost?: unknown;
 };
 
 function normalizeLastProject(value: unknown): LastProject | null {
@@ -91,6 +93,7 @@ export type SettingsPatch = {
   forgetProjectMapping?: string;
   listView?: ListView;
   lastProject?: LastProject;
+  lastHost?: string;
 };
 
 // Returns null for an empty template (meaning: use the built-in default).
@@ -143,6 +146,7 @@ export class Settings {
       agentLinearAccess: value.agentLinearAccess !== false,
       listView: normalizeListView(value.listView),
       lastProject: normalizeLastProject(value.lastProject),
+      lastHost: savedString(value.lastHost) ?? null,
     };
   }
 
@@ -170,6 +174,7 @@ export class Settings {
       agentLinearAccess: patch.agentLinearAccess ?? current.agentLinearAccess,
       listView: patch.listView === undefined ? current.listView : normalizeListView(patch.listView),
       lastProject: patch.lastProject === undefined ? current.lastProject : normalizeLastProject(patch.lastProject),
+      lastHost: patch.lastHost === undefined ? current.lastHost : savedString(patch.lastHost) ?? null,
     };
     if (patch.launchPreference) {
       const { provider, model, modeId, thinkingOptionId } = patch.launchPreference;
@@ -193,7 +198,7 @@ export class Settings {
 
   private async write(value: PluginSettings): Promise<PluginSettings> {
     const hasMappings = Object.keys(value.projectMappings).length > 0;
-    if (!value.template && !value.markInProgress && !value.showClosed && !value.lastProvider && !Object.keys(value.launchPreferences).length && !hasMappings && value.agentLinearAccess && !value.listView && !value.lastProject) {
+    if (!value.template && !value.markInProgress && !value.showClosed && !value.lastProvider && !Object.keys(value.launchPreferences).length && !hasMappings && value.agentLinearAccess && !value.listView && !value.lastProject && !value.lastHost) {
       await rm(this.path, { force: true });
       return value;
     }
@@ -210,6 +215,7 @@ export class Settings {
     if (!value.agentLinearAccess) fileValue.agentLinearAccess = false;
     if (value.listView) fileValue.listView = value.listView;
     if (value.lastProject) fileValue.lastProject = value.lastProject;
+    if (value.lastHost) fileValue.lastHost = value.lastHost;
     const temporary = `${this.path}.${randomUUID()}.tmp`;
     try {
       await writeFile(temporary, JSON.stringify(fileValue), { mode: 0o600, flag: "wx" });

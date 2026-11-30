@@ -196,6 +196,31 @@ export const launchAgentRpc = defineRpc({
   output: z.object({ agentId: z.string(), warnings: z.array(z.string()) }),
 });
 
+// A launch on another Paseo host: this host reads the ticket and builds the agent's title,
+// prompt, labels and branch names; the client then creates it through the other host's API.
+export const prepareLaunchRpc = defineRpc({
+  name: "linear.prepare-launch",
+  input: z.object({
+    id: z.string().min(1),
+    instructions: z.string().max(10_000).default(""),
+    requestId: z.string().uuid(),
+  }),
+  output: z.object({
+    title: z.string(),
+    prompt: z.string(),
+    labels: z.record(z.string(), z.string()),
+    branchNames: z.array(z.string()),
+    warnings: z.array(z.string()),
+  }),
+});
+
+// Moves a prepared ticket to In Progress once its workspace exists on the other host.
+export const markInProgressRpc = defineRpc({
+  name: "linear.mark-in-progress",
+  input: z.object({ id: z.string().min(1), requestId: z.string().uuid() }),
+  output: z.object({ warnings: z.array(z.string()) }),
+});
+
 // Every non-group label the key can see, with its group, for filters, triage and mappings.
 export const workspaceLabelsRpc = defineRpc({
   name: "linear.labels",
@@ -267,6 +292,8 @@ const settingsOutputSchema = z.object({
   listView: listViewSchema.nullable(),
   // The project (and branch) of the most recent launch: the last-resort preselection.
   lastProject: z.object({ projectId: z.string().min(1).max(500), baseBranch: z.string().min(1).max(500).optional() }).nullable(),
+  // The Paseo host (server id) the most recent agent was started on.
+  lastHost: z.string().nullable().default(null),
 });
 export const getSettingsRpc = defineRpc({
   name: "linear.get-settings",
@@ -284,6 +311,7 @@ export const setSettingsRpc = defineRpc({
     listView: listViewSchema.optional(),
     lastProject: z.object({ projectId: z.string().min(1).max(500), baseBranch: z.string().min(1).max(500).optional() }).optional(),
     forgetProjectMapping: z.string().min(1).max(200).optional(),
+    lastHost: z.string().min(1).max(500).optional(),
     launchPreference: launchPreferenceSchema.extend({ provider: z.string().min(1).max(500) }).optional(),
   }),
   output: settingsOutputSchema,
