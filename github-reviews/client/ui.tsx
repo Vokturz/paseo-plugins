@@ -1,4 +1,5 @@
-// Uses the same form primitives and visual tokens as Linear tickets.
+// Uses the same form primitives and visual tokens as Linear tickets: the Wingman Lens instrument
+// style, with square corners, thin rules, monospace captions, and colour kept for status.
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import type { ComponentProps, ReactNode } from "react";
 import { AccessibilityInfo, Animated, Image, Pressable, Text, View } from "react-native";
@@ -39,34 +40,35 @@ export function Button(props: ActionButtonProps) {
   return <ActionButton {...props} t={surface.t} disabled={props.disabled || surface.busy} />;
 }
 
+// Buttons read as instrument controls: square, thin-ruled, uppercase monospace captions.
+// Selection is shown in ink (a heavier rule and fill); focus keeps its own outer ring.
 export function ActionButton({ title, icon, leading, onPress, t, primary = false, disabled = false, chosen = false, tone = "default", size = "md", iconOnly = false, stretch = false }: ActionButtonProps & { t: Tokens }) {
   const [hovered, setHovered] = useState(false);
   const c = t.colors;
-  const color = primary ? c.accentForeground : tone === "danger" ? c.statusDanger : chosen ? c.accent : c.foreground;
-  const active = hovered || chosen;
+  const color = primary ? c.accentForeground : tone === "danger" ? c.statusDanger : chosen || hovered ? c.foreground : c.foregroundMuted;
+  const height = Math.max(t.touchTarget, size === "sm" ? 28 : primary ? 40 : 32);
   return <Interactive t={t} accessibilityRole="button" accessibilityLabel={title} accessibilityState={{ disabled, selected: chosen }} disabled={disabled} onPress={onPress}
     onHoverIn={() => setHovered(true)} onHoverOut={() => setHovered(false)}
     style={({ pressed }) => ({
-      flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 7,
-      alignSelf: stretch ? "stretch" : "flex-start", minHeight: Math.max(t.touchTarget, size === "sm" ? 32 : 40),
-      paddingHorizontal: iconOnly ? 0 : size === "sm" ? 10 : primary ? 16 : 12,
-      width: iconOnly ? Math.max(t.touchTarget, size === "sm" ? 32 : 40) : undefined,
+      flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6,
+      alignSelf: stretch ? "stretch" : "flex-start", minHeight: height, minWidth: height, maxWidth: "100%",
+      paddingHorizontal: iconOnly ? 0 : size === "sm" ? 8 : primary ? 16 : 11,
+      width: iconOnly ? height : undefined,
       borderRadius: t.radius.md, borderWidth: 1,
-      // Focus gets an outer ring; the selected fill remains independent.
-      borderColor: chosen || primary ? c.accent : c.border,
-      backgroundColor: primary ? c.accent : active || pressed ? c.surface2 : c.surface1,
+      borderColor: primary ? c.accent : tone === "danger" && hovered ? c.statusDanger : chosen ? c.foreground : hovered ? c.foregroundMuted : c.border,
+      backgroundColor: primary ? c.accent : chosen ? c.surface2 : hovered || pressed ? c.surface1 : "transparent",
       opacity: disabled ? 0.4 : pressed ? 0.75 : 1,
     })}>
-    {leading ?? (icon ? <Icon name={icon} size={size === "sm" ? 13 : 15} color={color} /> : null)}
-    {!iconOnly && <Text style={{ color, fontSize: size === "sm" ? 12 : 13, fontWeight: "600", flexShrink: 1 }}>{title}</Text>}
+    {leading ?? (icon ? <Icon name={icon} size={size === "sm" ? 12 : 14} color={color} /> : null)}
+    {!iconOnly && <Text numberOfLines={1} style={{ ...t.cap, color, fontSize: primary ? 11.5 : size === "sm" ? 10 : 10.5, fontWeight: primary || chosen ? "700" : "600", flexShrink: 1 }}>{title}</Text>}
   </Interactive>;
 }
 
-// Brand marks ship their own colors, so they sit on a neutral chip instead of the accent fill.
+// Brand marks ship their own colors, so they sit on a neutral tile instead of the accent fill.
 export function BrandMark({ brand, label, theme, size = 18, radius }: { brand: string; label?: string; theme: Theme; size?: number; radius?: number }) {
   const uri = providerPng[brand];
   const box = size + 8;
-  return <View style={{ width: box, height: box, borderRadius: radius ?? box / 2, backgroundColor: theme.colors.surface2, alignItems: "center", justifyContent: "center" }}>
+  return <View style={{ width: box, height: box, borderRadius: radius ?? 4, backgroundColor: theme.colors.surface2, alignItems: "center", justifyContent: "center" }}>
     {uri ? <Image accessibilityLabel={label ?? brand} source={{ uri }} resizeMode="contain" style={{ width: size, height: size, ...(brand === "linear" ? { tintColor: theme.colors.foreground } : {}) }} /> : <Icon name="Bot" size={size} color={theme.colors.foregroundMuted} />}
   </View>;
 }
@@ -77,14 +79,33 @@ export function ProviderMark({ provider, theme, size = 18 }: { provider: string;
   return <BrandMark brand={brand ?? ""} label={provider} theme={theme} size={size} />;
 }
 
-export function SectionHeading({ title, subtitle, icon, trailing, t }: { title: string; subtitle?: string; icon: string; trailing?: ReactNode; t: Tokens }) {
+/** The surface header: a mark, a caption, the title, and its actions on the right. */
+export function SurfaceHeader({ t, caption, title, icon, actions }: { t: Tokens; caption: string; title: string; icon: string; actions?: ReactNode }) {
   const c = t.colors;
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: 12, marginBottom: 4 }}>
-    <View style={{ width: 34, height: 34, borderRadius: 11, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center" }}>
-      <Icon name={icon} size={17} color={c.accent} />
+  return <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: c.border }}>
+    <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 200 }}>
+      <View style={{ width: 26, height: 26, borderRadius: 4, backgroundColor: c.surface2, alignItems: "center", justifyContent: "center" }}>
+        <Icon name={icon} size={15} color={c.foreground} />
+      </View>
+      <View style={{ gap: 1, flex: 1 }}>
+        <Text style={t.cap}>{caption}</Text>
+        <Text accessibilityRole="header" style={t.title}>{title}</Text>
+      </View>
     </View>
-    <View style={{ flex: 1, gap: 2 }}>
-      <Text style={t.heading}>{title}</Text>
+    {actions && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>{actions}</View>}
+  </View>;
+}
+
+/** A section title, optionally numbered ("01") the way Lens numbers its blocks. */
+export function SectionHeading({ title, subtitle, icon, index, trailing, t }: { title: string; subtitle?: string; icon?: string; index?: number; trailing?: ReactNode; t: Tokens }) {
+  const c = t.colors;
+  return <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10 }}>
+    <View style={{ flex: 1, gap: 3 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+        {index !== undefined ? <Text style={{ ...t.num, fontSize: 10, fontWeight: "600", letterSpacing: 0.6 }}>{String(index).padStart(2, "0")}</Text>
+          : icon ? <Icon name={icon} size={13} color={c.foregroundMuted} /> : null}
+        <Text style={{ ...t.heading, flexShrink: 1 }}>{title}</Text>
+      </View>
       {subtitle && <Text style={t.muted}>{subtitle}</Text>}
     </View>
     {trailing}
@@ -92,28 +113,47 @@ export function SectionHeading({ title, subtitle, icon, trailing, t }: { title: 
 }
 
 export function FieldLabel({ title, icon, hint, t }: { title: string; icon?: string; hint?: string; t: Tokens }) {
-  return <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
-    {icon && <Icon name={icon} size={12} color={t.colors.foregroundMuted} />}
-    <Text style={{ ...t.eyebrow, letterSpacing: 1.1 }}>{title}</Text>
+  return <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+    {icon && <Icon name={icon} size={11} color={t.colors.foregroundMuted} />}
+    <Text style={t.cap}>{title}</Text>
     {hint && <Text style={{ ...t.muted, fontSize: 11 }}>· {hint}</Text>}
   </View>;
 }
 
 export function Divider({ t, spaced = false }: { t: Tokens; spaced?: boolean }) {
-  return <View style={{ ...t.divider, marginVertical: spaced ? 8 : 2 }} />;
+  return <View style={{ ...t.divider, marginVertical: spaced ? 6 : 2 }} />;
+}
+
+/** A ruled caption chip for facts and states: a review status, a draft, a label. */
+export function Tag({ label, t, icon, color }: { label: string; t: Tokens; icon?: string; color?: string }) {
+  return <View style={{ ...t.chip, flexDirection: "row", alignItems: "center", gap: 4, maxWidth: 260 }}>
+    {icon && <Icon name={icon} size={10} color={color ?? t.colors.foregroundMuted} />}
+    <Text numberOfLines={1} style={{ ...t.cap, fontSize: 9.5, color: color ?? t.colors.foregroundMuted, flexShrink: 1 }}>{label}</Text>
+  </View>;
+}
+
+/** An active filter, removable with one tap. */
+export function FilterChip({ label, icon, t, onRemove, disabled = false }: { label: string; icon?: string; t: Tokens; onRemove: () => void; disabled?: boolean }) {
+  const c = t.colors;
+  return <Interactive t={t} accessibilityRole="button" accessibilityLabel={`Remove filter ${label}`} disabled={disabled} onPress={onRemove}
+    style={({ pressed }) => ({ ...t.chip, minHeight: 26, minWidth: 0, flexDirection: "row", alignItems: "center", gap: 5, maxWidth: 260, opacity: disabled ? 0.45 : pressed ? 0.7 : 1 })}>
+    {icon && <Icon name={icon} size={11} color={c.foregroundMuted} />}
+    <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 11, flexShrink: 1 }}>{label}</Text>
+    <Icon name="X" size={11} color={c.foregroundMuted} />
+  </Interactive>;
 }
 
 export function Callout({ message, t, tone = "warning", action }: { message: string; t: Tokens; tone?: "warning" | "danger" | "info"; action?: ReactNode }) {
-  const color = tone === "danger" ? t.colors.statusDanger : tone === "info" ? t.colors.accent : t.colors.statusWarning;
+  const color = tone === "danger" ? t.colors.statusDanger : tone === "info" ? t.colors.foregroundMuted : t.colors.statusWarning;
   const icon = tone === "danger" ? "CircleAlert" : tone === "info" ? "Info" : "TriangleAlert";
-  return <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 9, backgroundColor: t.colors.surface0, borderRadius: t.radius.md, borderWidth: 1, borderColor: t.colors.border, borderLeftWidth: 3, borderLeftColor: color, padding: 12 }}>
-    <Icon name={icon} size={14} color={color} />
-    <Text style={{ ...t.muted, flex: 1 }}>{message}</Text>
+  return <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 9, backgroundColor: t.colors.surface1, borderRadius: t.radius.sm, borderLeftWidth: 2, borderLeftColor: color, paddingVertical: 10, paddingHorizontal: 12 }}>
+    <Icon name={icon} size={13} color={color} />
+    <Text style={{ ...t.muted, color: t.colors.foreground, flex: 1 }}>{message}</Text>
     {action && <View style={{ flexShrink: 0 }}>{action}</View>}
   </View>;
 }
 
-export function Skeleton({ t, width, height = 12, radius = 6 }: { t: Tokens; width: number | `${number}%`; height?: number; radius?: number }) {
+export function Skeleton({ t, width, height = 12, radius = 2 }: { t: Tokens; width: number | `${number}%`; height?: number; radius?: number }) {
   const opacity = useRef(new Animated.Value(0.45)).current;
   const [reduceMotion, setReduceMotion] = useState(true);
   useEffect(() => {

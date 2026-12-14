@@ -1,90 +1,124 @@
-import type { PluginSurfaceProps, SettingsState } from "@getpaseo/plugin/client";
-import { useState, type ReactNode } from "react";
+import type { SettingsState } from "@getpaseo/plugin/client";
+import { useState } from "react";
 import { Icon } from "@getpaseo/plugin/client/react-native";
-import { Text, View } from "react-native";
-import { tokensFor } from "./design";
-import { Interactive } from "./ui";
-import { filterSummary, filtersSchema, timeWindowOptions, type Filters } from "../shared/filters";
-import { ChoiceGrid, FilterChoice } from "./filter-choice";
+import { Text, TextInput, View } from "react-native";
+import type { ReviewFilter } from "../shared/contracts";
+import { filtersSchema, timeWindowOptions, type Filters } from "../shared/filters";
+import type { Tokens } from "./design";
 import { OwnerPicker } from "./owner-picker";
+import { ActionButton, Callout, FieldLabel, FilterChip, Interactive } from "./ui";
 
-type Props = Pick<PluginSurfaceProps, "theme" | "layout"> & { settings: SettingsState<typeof filtersSchema>; leading?: ReactNode };
-type Draft = Filters & { revision: string };
+export const reviewChoices: { id: ReviewFilter; label: string; short: string }[] = [
+  { id: "all", label: "All my reviews", short: "All" }, { id: "awaiting", label: "Awaiting my review", short: "Awaiting" },
+  { id: "reviewed", label: "Previously reviewed", short: "Reviewed" }, { id: "outdated", label: "New commits since review", short: "New commits" },
+];
+type Facet = "show" | "owners" | "window";
 
-export function FiltersPanel({ theme, layout, settings, leading }: Props) {
-  const c = theme.colors;
-  const t = tokensFor(theme, layout);
-  const [draft, setDraft] = useState<Draft | null>(null);
+/**
+ * The list's controls. Search sits on its own line; every filter is a facet on the bar below,
+ * opening one panel at a time, and whatever is active shows as a removable chip. Owners and the
+ * time window are saved on this host and apply to both lists; owners are applied together, the
+ * rest as soon as they are chosen.
+ */
+export function ListControls({ t, settings, showReviewFilter, reviewFilter, onReviewFilter, search, onSearch, searchSummary }: {
+  t: Tokens; settings: SettingsState<typeof filtersSchema>;
+  showReviewFilter: boolean; reviewFilter: ReviewFilter; onReviewFilter: (value: ReviewFilter) => void;
+  search: string; onSearch: (value: string) => void; searchSummary: string;
+}) {
+  const c = t.colors;
+  const [open, setOpen] = useState<Facet | null>(null);
+  const [owners, setOwners] = useState<string[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const button = (label: string, action: () => void, disabled = false, selected = false) => <Interactive t={t} accessibilityRole="button" accessibilityLabel={label}
-    accessibilityState={{ disabled, selected }} disabled={disabled} onPress={action}
-    style={({ pressed }) => ({ alignSelf: "flex-start", minHeight: Math.max(38, t.touchTarget), justifyContent: "center", paddingHorizontal: 12, borderRadius: 9, borderWidth: 1,
-      borderColor: selected ? c.accent : c.border, backgroundColor: selected || pressed ? c.surface2 : c.surface1, opacity: disabled ? 0.45 : 1 })}>
-    <Text style={{ color: selected ? c.accent : c.foreground, fontSize: 13, fontWeight: "600" }}>{label}</Text>
-  </Interactive>;
-  const save = async () => {
-    if (!draft) return;
-    setError(null);
-    try {
-      const parsed = filtersSchema.safeParse(draft);
-      if (!parsed.success) { setError(parsed.error.issues[0].message); return; }
-      if (await settings.save(parsed.data, draft.revision)) setDraft(null);
-    } catch (error) { setError(error instanceof Error ? error.message : "Could not save filters."); }
-  };
+  const [searchFocused, setSearchFocused] = useState(false);
+  const ready = settings.status === "ready" ? settings : null;
+  const values = ready?.values;
+  const disabled = !ready || settings.saving;
+  const toggle = (facet: Facet) => { setOpen(open === facet ? null : facet); setOwners(null); setError(null); };
 
-  const summary = settings.status === "ready" ? `${settings.values.owners.length === 0 ? "All owners" : settings.values.owners.length === 1 ? settings.values.owners[0] : `${settings.values.owners.length} owners`} · ${settings.values.days === null ? "Any time" : `${settings.values.dateField === "created" ? "Created" : "Updated"}: last ${settings.values.days}d`}` : "Filters";
+  // Each change is saved against the latest revision with the other saved values kept as they are.
+  const apply = async (patch: Partial<Filters>) => {
+    if (!ready) return false;
+    setError(null);
+    const parsed = filtersSchema.safeParse({ ...ready.values, ...patch });
+    if (!parsed.success) { setError(parsed.error.issues[0].message); return false; }
+    return settings.save(parsed.data, ready.revision);
+  };
+  const windowLabel = values && values.days !== null ? `${values.dateField === "created" ? "Created" : "Updated"} ${values.days}d` : undefined;
+  const ownersDraft = owners ?? values?.owners ?? [];
+  const ownersChanged = Boolean(values && owners && owners.join("\n") !== values.owners.join("\n"));
+  const chips = Boolean((showReviewFilter && reviewFilter !== "all") || values?.owners.length || values?.days !== null && values?.days !== undefined);
+
   return <View style={{ gap: 10 }}>
-    <View style={{ flexDirection: "row", alignItems: "flex-start", flexWrap: "wrap", gap: 8 }}>
-      {leading}
-      {settings.status === "ready" && <Interactive t={t} accessibilityRole="button" accessibilityLabel={`${draft ? "Close" : "Edit"} filters: ${filterSummary(settings.values)}`}
-        accessibilityState={{ expanded: Boolean(draft), disabled: settings.saving }} disabled={settings.saving}
-        onPress={() => { setError(null); setDraft(draft ? null : { ...settings.values, revision: settings.revision }); }}
-        style={({ pressed }) => ({ flexDirection: "row", alignItems: "center", gap: 7, maxWidth: "100%", minHeight: Math.max(40, t.touchTarget), paddingHorizontal: 11,
-          borderRadius: 10, borderWidth: 1, borderColor: draft ? c.accent : c.border, backgroundColor: pressed || draft ? c.surface2 : c.surface1, opacity: settings.saving ? 0.5 : 1 })}>
-        <Icon name="SlidersHorizontal" size={14} color={c.foregroundMuted} />
-        <Text numberOfLines={1} style={{ color: c.foregroundMuted, fontSize: 12, flexShrink: 1 }}>{draft ? "Close filters" : summary}</Text>
-        <Icon name={draft ? "ChevronUp" : "ChevronDown"} size={13} color={c.foregroundMuted} />
-      </Interactive>}
-      {settings.status === "loading" && <Text style={{ color: c.foregroundMuted, fontSize: 12, paddingVertical: 12 }}>Loading filters…</Text>}
+    <View style={{ ...t.input, paddingVertical: 0, flexDirection: "row", alignItems: "center", gap: 8, ...(searchFocused ? t.focusRing : {}) }}>
+      <Icon name="Search" size={14} color={c.foregroundMuted} />
+      <TextInput accessibilityLabel="Search pull requests on this page" placeholder={t.compact ? "Search this page…" : "Search this page: title, repository, @author or #number"}
+        placeholderTextColor={c.foregroundMuted} value={search} onChangeText={onSearch} autoCapitalize="none" autoCorrect={false}
+        onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
+        style={{ flex: 1, minWidth: 0, minHeight: t.touchTarget, paddingVertical: 8, color: c.foreground, fontSize: t.input.fontSize }} />
+      {!!search && <Interactive t={t} accessibilityRole="button" accessibilityLabel="Clear page search" onPress={() => onSearch("")} style={{ alignItems: "center", justifyContent: "center" }}><Icon name="X" size={14} color={c.foregroundMuted} /></Interactive>}
     </View>
-    {(draft || settings.status === "error" || settings.status === "invalid" || settings.saveError) && <View style={{ borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, borderRadius: 12, padding: 16, gap: 12 }}>
-      <Text style={{ color: c.foreground, fontSize: 14, fontWeight: "600" }}>Filters</Text>
-      <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 19 }}>Saved locally on this Paseo host. Applies to both PR lists.</Text>
-      {(settings.status === "error" || settings.status === "invalid") && <>
-        <Text accessibilityRole="alert" style={{ color: c.statusDanger }}>{settings.error}</Text>
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {button("Retry loading filters", () => void settings.reload(), settings.saving)}
-          {settings.status === "invalid" && button("Reset saved filters", () => void settings.reset(), settings.saving)}
+
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+      {showReviewFilter && <ActionButton t={t} size="sm" icon="Eye" chosen={open === "show"} onPress={() => toggle("show")}
+        title={`Show${reviewFilter === "all" ? "" : ` · ${reviewChoices.find((item) => item.id === reviewFilter)?.short}`}`} />}
+      <ActionButton t={t} size="sm" icon="Building2" chosen={open === "owners"} disabled={!ready} onPress={() => toggle("owners")}
+        title={`Owners${values?.owners.length ? ` · ${values.owners.length === 1 ? values.owners[0] : values.owners.length}` : ""}`} />
+      <ActionButton t={t} size="sm" icon="CalendarRange" chosen={open === "window"} disabled={!ready} onPress={() => toggle("window")}
+        title={`Window${windowLabel ? ` · ${windowLabel}` : ""}`} />
+      {settings.status === "loading" && <Text style={t.cap}>Loading filters…</Text>}
+      <View style={{ flex: 1 }} />
+      <Text accessibilityLiveRegion="polite" style={t.cap}>{searchSummary}</Text>
+    </View>
+
+    {(settings.status === "error" || settings.status === "invalid") && <Callout t={t} tone="danger" message={settings.error} action={<View style={{ flexDirection: "row", gap: 6 }}>
+      <ActionButton t={t} size="sm" title="Retry" icon="RefreshCw" disabled={settings.saving} onPress={() => void settings.reload()} />
+      {settings.status === "invalid" && <ActionButton t={t} size="sm" title="Reset" icon="RotateCcw" disabled={settings.saving} onPress={() => void settings.reset()} />}
+    </View>} />}
+    {settings.saveError && <Callout t={t} tone="danger" message={settings.saveError} action={<ActionButton t={t} size="sm" title="Reload" icon="RefreshCw" disabled={settings.saving} onPress={() => void settings.reload()} />} />}
+
+    {open && <View style={{ borderWidth: 1, borderColor: c.border, borderRadius: t.radius.md, padding: 12, gap: 12, backgroundColor: c.surface1 }}>
+      <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between" }}>
+        <Text style={t.cap}>{{ show: "Show reviews", owners: "Organizations or users", window: "Time window" }[open]}</Text>
+        <Interactive t={t} accessibilityRole="button" accessibilityLabel="Close filter panel" onPress={() => toggle(open)} style={({ pressed }) => ({ minHeight: 24, alignItems: "flex-end", justifyContent: "center", opacity: pressed ? 0.6 : 1 })}>
+          <Icon name="X" size={13} color={c.foregroundMuted} />
+        </Interactive>
+      </View>
+      {open === "show" && <View accessibilityRole="radiogroup" accessibilityLabel="Show reviews" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+        {reviewChoices.map((choice) => <ActionButton key={choice.id} t={t} size="sm" title={choice.label} chosen={reviewFilter === choice.id} onPress={() => onReviewFilter(choice.id)} />)}
+      </View>}
+      {open === "owners" && <>
+        <OwnerPicker t={t} selected={ownersDraft} onChange={setOwners} disabled={disabled} />
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <ActionButton t={t} size="sm" title={settings.saving ? "Saving…" : "Apply owners"} icon="Check" chosen={ownersChanged} disabled={disabled || !ownersChanged}
+            onPress={() => void apply({ owners: ownersDraft }).then((saved) => { if (saved) { setOwners(null); setOpen(null); } })} />
+          {ownersChanged && <ActionButton t={t} size="sm" title="Discard" icon="Undo2" disabled={disabled} onPress={() => setOwners(null)} />}
         </View>
       </>}
-      {draft && <>
-        <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>Organizations or users</Text>
-        <OwnerPicker t={t} selected={draft.owners} onChange={(owners) => setDraft({ ...draft, owners })} disabled={settings.saving} />
-        <Text style={{ color: c.foreground, fontSize: 13, fontWeight: "600" }}>Time window</Text>
-        <View accessibilityRole="radiogroup" accessibilityLabel="Date field">
-          <ChoiceGrid>
-            <FilterChoice t={t} label="Updated" icon="RefreshCw" radio checked={draft.dateField === "updated"} onPress={() => setDraft({ ...draft, dateField: "updated" })} disabled={settings.saving} />
-            <FilterChoice t={t} label="Created" icon="Calendar" radio checked={draft.dateField === "created"} onPress={() => setDraft({ ...draft, dateField: "created" })} disabled={settings.saving} />
-          </ChoiceGrid>
+      {open === "window" && values && <>
+        <FieldLabel title="Date" t={t} />
+        <View accessibilityRole="radiogroup" accessibilityLabel="Date field" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          <ActionButton t={t} size="sm" title="Updated" icon="RefreshCw" chosen={values.dateField === "updated"} disabled={disabled} onPress={() => void apply({ dateField: "updated" })} />
+          <ActionButton t={t} size="sm" title="Created" icon="Calendar" chosen={values.dateField === "created"} disabled={disabled} onPress={() => void apply({ dateField: "created" })} />
         </View>
-        <View accessibilityRole="radiogroup" accessibilityLabel="Time window">
-          <ChoiceGrid>
-            {timeWindowOptions(settings.status === "ready" ? settings.values.days : draft.days).map((option) => <FilterChoice key={option.days ?? "any"} t={t} label={option.label}
-              radio checked={draft.days === option.days} onPress={() => setDraft({ ...draft, days: option.days })} disabled={settings.saving} />)}
-          </ChoiceGrid>
-        </View>
-        {settings.status === "ready" && settings.revision !== draft.revision && <Text accessibilityRole="alert" style={{ color: c.statusWarning }}>Saved filters changed while you were editing. Cancel and reopen to edit the latest values.</Text>}
-        {error && <Text accessibilityRole="alert" style={{ color: c.statusDanger }}>{error}</Text>}
-        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-          {button(settings.saving ? "Saving…" : "Save filters", () => void save(), settings.saving || settings.status !== "ready" || settings.revision !== draft.revision)}
-          {button("Cancel", () => { setDraft(null); setError(null); }, settings.saving)}
-          {button("Clear filters", () => setDraft({ ...draft, owners: [], days: null, dateField: "updated" }), settings.saving)}
+        <FieldLabel title="Within" t={t} />
+        <View accessibilityRole="radiogroup" accessibilityLabel="Time window" style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+          {timeWindowOptions(values.days).map((option) => <ActionButton key={option.days ?? "any"} t={t} size="sm" title={option.label}
+            chosen={values.days === option.days} disabled={disabled} onPress={() => void apply({ days: option.days })} />)}
         </View>
       </>}
-      {settings.saveError && <>
-        <Text accessibilityRole="alert" style={{ color: c.statusDanger }}>{settings.saveError}</Text>
-        {button("Reload saved filters", () => void settings.reload(), settings.saving)}
-      </>}
+      {error && <Text accessibilityRole="alert" style={{ ...t.muted, color: c.statusDanger }}>{error}</Text>}
+      <Text style={t.muted}>{open === "show" ? "Applies to My reviews." : "Saved on this Paseo host. Applies to both pull request lists."}</Text>
+    </View>}
+
+    {chips && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+      {showReviewFilter && reviewFilter !== "all" && <FilterChip t={t} icon="Eye" label={reviewChoices.find((item) => item.id === reviewFilter)?.label ?? reviewFilter} onRemove={() => onReviewFilter("all")} />}
+      {values?.owners.map((owner) => <FilterChip key={owner} t={t} icon="Building2" label={owner} disabled={disabled} onRemove={() => void apply({ owners: values.owners.filter((item) => item !== owner) })} />)}
+      {values && values.days !== null && <FilterChip t={t} icon="CalendarRange" label={`${values.dateField === "created" ? "Created" : "Updated"} in the last ${values.days} ${values.days === 1 ? "day" : "days"}`} disabled={disabled} onRemove={() => void apply({ days: null })} />}
+      <Interactive t={t} accessibilityRole="button" accessibilityLabel="Clear all filters" disabled={disabled && !(showReviewFilter && reviewFilter !== "all")}
+        onPress={() => { onReviewFilter("all"); if (values && (values.owners.length || values.days !== null)) void apply({ owners: [], days: null, dateField: "updated" }); }}
+        style={({ pressed }) => ({ paddingHorizontal: 6, minHeight: 26, minWidth: 0, justifyContent: "center", opacity: pressed ? 0.6 : 1 })}>
+        <Text style={{ ...t.cap, textDecorationLine: "underline" }}>Clear all</Text>
+      </Interactive>
     </View>}
   </View>;
 }

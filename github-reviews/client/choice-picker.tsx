@@ -18,16 +18,16 @@ export function ChoicePicker({ label, placeholder, options, value, onChange, t, 
   const visible = options.filter((option) => `${option.label} ${option.description ?? ""}`.toLowerCase().includes(search.trim().toLowerCase()));
   return <View onAccessibilityEscape={() => { setOpen(false); setSearch(""); }} style={{ gap: 8 }}>
     <Interactive t={t} accessibilityRole="button" accessibilityLabel={`${label}: ${selected?.label ?? placeholder}`} accessibilityState={{ expanded: open, disabled }} disabled={disabled} onPress={() => setOpen(!open)}
-      style={({ pressed }) => ({ paddingHorizontal: size === "sm" ? 11 : 13, paddingVertical: size === "sm" ? 8 : 11, minHeight: Math.max(t.touchTarget, size === "sm" ? 40 : 50), borderRadius: t.radius.md, borderWidth: 1, borderColor: open ? colors.accent : colors.border, backgroundColor: pressed ? colors.surface2 : colors.surface0, opacity: disabled ? 0.5 : 1, flexDirection: "row", alignItems: "center", gap: size === "sm" ? 8 : 11 })}>
-      {leading ?? (icon ? <Icon name={icon} size={size === "sm" ? 14 : 17} color={selected ? colors.accent : colors.foregroundMuted} /> : null)}
+      style={({ pressed }) => ({ paddingHorizontal: size === "sm" ? 8 : 10, paddingVertical: size === "sm" ? 5 : 7, minHeight: Math.max(t.touchTarget, size === "sm" ? 32 : 40), borderRadius: t.radius.md, borderWidth: 1, borderColor: open ? colors.foregroundMuted : colors.border, backgroundColor: pressed ? colors.surface1 : colors.surface0, opacity: disabled ? 0.5 : 1, flexDirection: "row", alignItems: "center", gap: size === "sm" ? 7 : 9 })}>
+      {leading ?? (icon ? <Icon name={icon} size={size === "sm" ? 13 : 14} color={colors.foregroundMuted} /> : null)}
       <View style={{ flex: 1, gap: 2, minWidth: 0 }}>
-        <Text style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: size === "sm" ? 13 : 14 }}>{selected?.label ?? placeholder}</Text>
-        {!!selected?.description && <Text style={{ color: colors.foregroundMuted, fontSize: 12 }}>{selected.description}</Text>}
+        <Text numberOfLines={1} style={{ color: selected ? colors.foreground : colors.foregroundMuted, fontSize: 13 }}>{selected?.label ?? placeholder}</Text>
+        {!!selected?.description && <Text numberOfLines={1} style={{ ...t.num, fontSize: 10.5 }}>{selected.description}</Text>}
       </View>
-      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={16} color={colors.foregroundMuted} />
+      <Icon name={open ? "ChevronUp" : "ChevronDown"} size={14} color={colors.foregroundMuted} />
     </Interactive>
-    {open && !disabled && <View style={{ borderRadius: t.radius.lg, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, padding: 8, gap: 6 }}>
-      {options.length > 6 && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, borderRadius: t.radius.sm, backgroundColor: colors.surface1, ...(searchFocused ? t.focusRing : {}) }}>
+    {open && !disabled && <View style={{ borderRadius: t.radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0, padding: 4, gap: 4 }}>
+      {options.length > 6 && <View style={{ flexDirection: "row", alignItems: "center", gap: 8, paddingHorizontal: 10, borderBottomWidth: 1, borderBottomColor: colors.border, ...(searchFocused ? t.focusRing : {}) }}>
         <Icon name="Search" size={14} color={colors.foregroundMuted} />
         <TextInput accessibilityLabel={`Search ${label.toLowerCase()}`} placeholder={`Search ${label.toLowerCase()}…`} placeholderTextColor={colors.foregroundMuted} value={search} onChangeText={setSearch} autoCapitalize="none" autoCorrect={false}
           onFocus={() => setSearchFocused(true)} onBlur={() => setSearchFocused(false)}
@@ -38,12 +38,12 @@ export function ChoicePicker({ label, placeholder, options, value, onChange, t, 
       <ScrollView style={{ maxHeight: 260 }} nestedScrollEnabled keyboardShouldPersistTaps="handled">
         {visible.map((option) => <Interactive t={t} key={option.id} accessibilityRole="button" accessibilityState={{ selected: option.id === value }} onPress={() => { onChange(option.id); setOpen(false); setSearch(""); }}
           onHoverIn={() => setHovered(option.id)} onHoverOut={() => setHovered(null)}
-          style={({ pressed }) => ({ minHeight: t.touchTarget, justifyContent: "center", paddingHorizontal: 10, paddingVertical: 9, borderRadius: t.radius.sm, backgroundColor: option.id === value ? colors.surface2 : hovered === option.id || pressed ? colors.surface1 : colors.surface0, gap: 2 })}>
+          style={({ pressed }) => ({ minHeight: t.touchTarget, justifyContent: "center", paddingHorizontal: 9, paddingVertical: 7, borderRadius: t.radius.sm, backgroundColor: option.id === value ? colors.surface2 : hovered === option.id || pressed ? colors.surface1 : colors.surface0, gap: 1 })}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
-            <Text style={{ color: option.id === value ? colors.accent : colors.foreground, fontSize: 14, flex: 1 }}>{option.label}</Text>
-            {option.id === value && <Icon name="Check" size={15} color={colors.accent} />}
+            <Text style={{ color: colors.foreground, fontSize: 13, fontWeight: option.id === value ? "700" : "400", flex: 1 }}>{option.label}</Text>
+            {option.id === value && <Icon name="Check" size={14} color={colors.foreground} />}
           </View>
-          {!!option.description && <Text style={{ color: colors.foregroundMuted, fontSize: 12, paddingLeft: 2 }}>{option.description}</Text>}
+          {!!option.description && <Text numberOfLines={2} style={{ ...t.num, fontSize: 10.5 }}>{option.description}</Text>}
         </Interactive>)}
         {!visible.length && <Text style={{ color: colors.foregroundMuted, padding: 12, fontSize: 13 }}>No matching {label.toLowerCase()}.</Text>}
       </ScrollView>

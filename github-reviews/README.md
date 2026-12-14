@@ -65,7 +65,7 @@ saved filters. Changes can take time to appear in
 GitHub's search index. The existing `review-requested` RPC scope ID is preserved
 for compatibility.
 
-Within **My reviews**, use the compact dropdown beside the tabs to choose
+Within **My reviews**, use the **Show** facet in the filter bar to choose
 **All my reviews**, **Awaiting my review** (currently
 requested), **Previously reviewed**, or **New commits since review**. Requests can
 include a new request on a PR you reviewed earlier. The new-commits filter compares
@@ -90,14 +90,24 @@ pages, and a refresh that detects an account switch clears the old account's cac
 
 ## List layout and search
 
-Tabs, saved filters, and page search are grouped in one toolbar. Narrow views
-stack the header controls and row actions; wide views place actions beside each
-PR. Review status appears in a labeled badge, and expanded details use a separate
-surface. Initial loads show placeholders that respect reduced motion. If no
-reviewer is configured, a setup card explains the next step.
+The plugin uses the same dense "instrument" look as Linear tickets (after
+Wingman Lens): square corners, thin rules, uppercase monospace captions, tabular
+numbers, and colour kept for status rather than decoration. Selection is shown
+in ink (a heavier rule and fill); keyboard focus keeps its own outline.
+
+A slim header holds **Reviewer setup** and refresh. Below it, the two lists are
+underlined tabs, with the open-PR count on the active one. Page search sits on
+its own line, then a facet bar: **Show** (review state, My reviews only),
+**Owners** and **Window**. Each facet opens one panel at a time and shows its
+current value in its label; active filters appear as removable chips with
+**Clear all**. Rows are a ledger: title, a monospace `repo #number · @author ·
+age` line, and caption tags for review status, new commits, drafts, run count
+and the first labels. Narrow views stack the header controls and row actions.
+Initial loads show placeholders that respect reduced motion. If no reviewer is
+configured, a setup card explains the next step.
 
 Rows start collapsed. **Details** reveals project availability and selection,
-labels, full commit IDs, exact dates, and review history. **Add instructions**
+labels, commit IDs, exact dates, and review history. **Instructions**
 beside the review action opens the per-PR instructions field directly.
 The main action is **Start review** for a new run, **Open agent** while reviewing
 or when an agent needs attention, and **View review** for a verified publication.
@@ -136,8 +146,8 @@ host, including when viewing it from a phone or another computer.
 
 Select **Reviewer setup** in the PR list header, or **Configure GitHub reviewer**
 in the command center, to open a separate view for your reviewer configuration.
-The form follows Linear tickets' design: provider chips with brand marks, a
-searchable model dropdown, matching cards and buttons, and a stacked mobile layout.
+The form follows Linear tickets' design: numbered sections, provider chips with
+brand marks, a searchable model dropdown, and a stacked mobile layout.
 
 Choose a provider, then select one of its available models. Models are loaded
 from the Paseo host's configured providers, with search and **Reload models**
@@ -309,25 +319,24 @@ provided publication tools; they do not sandbox an agent's shell access.
 
 ## Local filters
 
-Select the compact filter summary beside the review dropdown (for example,
-**All owners · Any time**) to open the editor and narrow both tabs:
+Use the **Owners** and **Window** facets in the filter bar to narrow both tabs:
 
-- **Organizations or users**: select repository owners from a two-column
-  checkbox grid. The list includes your account and owners of repositories your
+- **Owners**: select repository owners from a two-column checkbox grid, then
+  select **Apply owners**. The list includes your account and owners of repositories your
   GitHub account can access. **Load more owners** discovers owners from more
   repository pages. Saved selections remain visible even if they have not been
   discovered yet. A PR can belong to any selected owner; **All owners** removes
   the owner restriction. Up to 10 names and 160 total name characters are
   supported. This filters the repository's owner, not the PR's author.
-- **Time window**: choose **Updated** or **Created**, then select a preset from
-  a two-column grid: **Any time**, **Last 24 hours**, **Last 7 days**,
+- **Window**: choose **Updated** or **Created**, then select a preset: **Any time**, **Last 24 hours**, **Last 7 days**,
   **Last 14 days**, **Last 30 days**, **Last 90 days**, **Last 6 months**
   (180 days), or **Last year** (365 days). Previously saved custom day counts
   remain selectable. The window is rolling, measured as elapsed 24-hour days
   in UTC, and recalculated on every refresh.
 
-Select **Save filters** to persist and apply them. **Clear filters** clears the
-draft; save it to return to all owners and any time. **Cancel** discards edits.
+Window choices are saved and applied as soon as they are selected. Remove a
+filter with its chip, or select **Clear all** to return to all owners, any time
+and all reviews.
 Changes reset pagination to page one. The owner allowlist and time window are
 combined with the selected tab's query in GitHub, so counts and pages cover the
 filtered result set rather than filtering only the page already loaded.
