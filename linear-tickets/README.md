@@ -2,7 +2,7 @@
 
 A Paseo sidebar plugin that connects to Linear's GraphQL API, shows tickets assigned to you as a
 list or a status board (filtered and searched server-side across your workspace, including by
-label group and customer), and starts an agent with the ticket details, comments, relationships
+cycle, label group and customer), and starts an agent with the ticket details, comments, relationships
 and customer requests in its first prompt. The conversation shows a
 Linear ticket card with status, priority, additional direction, and the launch-time access
 setting. Expand **Full instructions and context** to read the complete original message.
@@ -90,18 +90,24 @@ agent** opens each on its own host.
 The tickets assigned to you can be shown as a **List** or as a **Board**. The board has one
 column per workflow status, ordered the way work moves (triage, backlog, todo, in progress,
 review, done, canceled), and each column header shows its count. Cards show the identifier,
-priority, title, project, labels in their Linear colors, and customers. Selecting a card opens
+priority, title, cycle, project, estimate, labels in their Linear colors, and customers. Selecting a card opens
 the ticket. If a column has tickets that are not loaded yet, it says so and offers **Load all
 tickets**.
 
-A row of quick label chips sits above the tickets. It holds the most common labels among the
-loaded tickets, plus any label filter that is active. Selecting a chip filters by that label.
-
-Under **Filters and sort**, tickets can also be filtered by any label, by a missing label group,
-and by customer. All filters run in Linear, so they cover every ticket and not only the loaded
+Search and the List / Board switch sit on one line. Below them, a bar of filters (**Cycle**,
+**Labels**, **Customer**, **Depends**) and **Sort** opens one panel at a time, and each button
+shows what it is set to. Active filters appear as chips under the bar; select a chip's × to
+remove it, or **Clear all**. In the list layout, a strip of statuses with their counts sits
+above the table. All filters run in Linear, so they cover every ticket and not only the loaded
 pages.
 
-- **Labels.** Label groups appear the way Linear's picker shows them (`Area / Core API`).
+- **Cycle.** **Current cycle**, **Next cycle** and **Previous cycle** follow each team's own
+  cycles, so they work across every team you are on. **No cycle** shows unplanned tickets. The
+  panel also lists each of your teams' recent, current and upcoming cycles, with their dates,
+  to pick one by name. Cycles you pick are alternatives. Rows and cards show the ticket's
+  cycle, in full ink while it runs.
+- **Labels.** The panel starts with the most common labels among the loaded tickets, one tap
+  each. Label groups appear the way Linear's picker shows them (`Area / Core API`).
   Labels from the same group are alternatives, and labels from different groups must all
   match. For example, `Area / Core API` or `Area / Evals`, and `Bug / Reliability`. Labels are
   matched by group and name, so a group defined in several teams filters as one.
@@ -110,7 +116,7 @@ pages.
 - **Customers.** Shows tickets with a customer request from specific customers, or from any
   customer. The filter only appears when the workspace has customers.
 
-The layout, filters, status chip, dependency filter and sort order are saved on the host and
+The layout, filters, status, dependency filter and sort order are saved on the host and
 restored the next time the surface opens. A refresh therefore keeps the same view. Status
 counts and the cached first page follow the active filters.
 
@@ -140,8 +146,13 @@ again; older snapshots are shown while a fresh request runs. The list shows when
 last updated, and **Refresh tickets** always requests a fresh page. Caches are isolated by
 the connected Linear credential and by the open/closed-ticket setting.
 
-Rows show the ticket's priority, a status colour and icon for its workflow state,
-label chips, a due date and estimate when your team sets them, and a relative
+The surface uses the same instrument style as Wingman Lens cards: near-square corners, thin
+rules, small uppercase monospace captions, numbers in tabular figures, and colour kept for
+status (workflow state, priority, overdue and blocked work) rather than decoration.
+
+Rows show the ticket's priority, a status colour and icon for its workflow state, its cycle,
+label chips, a due date (amber within three days, red once overdue) and estimate when your
+team sets them, and a relative
 timestamp ("3h ago"), with the absolute date in the accessibility label. Status colours follow Linear's workflow category (`started`,
 `completed`, `canceled`, `backlog`, `unstarted`, `duplicate`, …), so custom state
 names such as "In Review" get the right tone in any workspace; keyword matching on

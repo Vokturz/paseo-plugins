@@ -1,4 +1,4 @@
-import { LINEAR_ACCESS_NOTE, NO_LINEAR_ACCESS_NOTE, type CustomerRef, type CustomerRequest, type Issue, type IssueLabel, type RelatedTicket, type TicketDetail, type TicketRelations } from "../shared/contracts";
+import { LINEAR_ACCESS_NOTE, NO_LINEAR_ACCESS_NOTE, type IssueCycle, type CustomerRef, type CustomerRequest, type Issue, type IssueLabel, type RelatedTicket, type TicketDetail, type TicketRelations } from "../shared/contracts";
 export function record(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) {
     throw new Error("Linear returned an unexpected response.");
@@ -55,6 +55,18 @@ function issueCustomers(issue: Record<string, unknown>): CustomerRef[] {
   return [...seen.values()];
 }
 
+export function normalizeCycle(value: unknown): IssueCycle | null {
+  const node = optionalRecord(value);
+  if (!node || typeof node.id !== "string" || !node.id) return null;
+  return {
+    id: node.id,
+    number: typeof node.number === "number" && Number.isFinite(node.number) ? node.number : null,
+    name: typeof node.name === "string" ? node.name : "",
+    startsAt: typeof node.startsAt === "string" ? node.startsAt : "",
+    endsAt: typeof node.endsAt === "string" ? node.endsAt : "",
+  };
+}
+
 export function normalizeIssue(value: unknown): Issue {
   const issue = record(value);
   if (typeof issue.id !== "string" || !issue.id || typeof issue.title !== "string") {
@@ -90,6 +102,7 @@ export function normalizeIssue(value: unknown): Issue {
     }).filter(Boolean),
     labelInfo,
     customers: issueCustomers(issue),
+    cycle: normalizeCycle(issue.cycle),
     assignee: assignee ? label(assignee.name) : "",
     assigneeId: assignee && typeof assignee.id === "string" ? assignee.id : "",
     priorityValue,

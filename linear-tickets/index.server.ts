@@ -1,5 +1,5 @@
 import type { PluginServerContext } from "@getpaseo/plugin/server";
-import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, getSettingsRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, listIssuesRpc, launchAgentRpc, markInProgressRpc, prepareLaunchRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type ListFilter } from "./shared/contracts";
+import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, cyclesRpc, getSettingsRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, listIssuesRpc, launchAgentRpc, markInProgressRpc, prepareLaunchRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type ListFilter } from "./shared/contracts";
 import { projectBranches } from "./server/projects";
 import { LinearService, listViewKey } from "./server/linear";
 import { Launcher } from "./server/launch";
@@ -49,6 +49,7 @@ export default function contribute(server: PluginServerContext) {
   });
   server.handle(workspaceLabelsRpc, ({ refresh }) => linear.workspaceLabels(refresh === true));
   server.handle(customersRpc, () => linear.customers());
+  server.handle(cyclesRpc, () => linear.cycles());
   server.handle(searchIssuesRpc, ({ term, cursor }) => linear.searchIssues(term, cursor));
   server.handle(issueContextRpc, ({ id }) => linear.detail(id));
   server.handle(branchesRpc, ({ projectId }, { paseo }) => projectBranches(paseo, projectId));

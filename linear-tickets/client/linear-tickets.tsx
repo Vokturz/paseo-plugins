@@ -3,20 +3,21 @@ import type { PluginSurfaceProps } from "@getpaseo/plugin/client";
 import { getPaseoClient, useHosts, usePaseo, useRpc } from "@getpaseo/plugin/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { ActivityIndicator, Linking, Pressable, ScrollView, Text, TextInput, View } from "react-native";
-import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, getSettingsRpc, listIssuesRpc, launchAgentRpc, markInProgressRpc, prepareLaunchRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type Issue, type ListFilter, type ListView, type RelatedTicket, type TicketDetail } from "../shared/contracts";
-import { filterIssues, formatIssueDate, formatPriority, formatRelativeDate, hasPriority, issueStatus, statusChangesText, statusCounts, type DependencyFilter, type SortDirection, type SortField } from "./issue-list";
+import { branchesRpc, cachedOverviewRpc, connectRpc, countIssuesRpc, customersRpc, cyclesRpc, issueContextRpc, disconnectRpc, getDefaultPromptRpc, getSettingsRpc, listIssuesRpc, launchAgentRpc, markInProgressRpc, prepareLaunchRpc, searchIssuesRpc, setDefaultPromptRpc, setSettingsRpc, statusRpc, workspaceLabelsRpc, DEFAULT_LIST_FILTER, type CycleChoice, type Issue, type ListFilter, type ListView, type RelatedTicket, type TicketDetail } from "../shared/contracts";
+import { dueTone, filterIssues, formatIssueDate, formatPriority, formatShortDate, formatRelativeDate, hasPriority, issueStatus, statusChangesText, statusCounts, type DependencyFilter, type SortDirection, type SortField } from "./issue-list";
+import { cycleName, cyclePhase, cycleRange } from "./cycles";
 
 import { ChoicePicker } from "./choice-picker";
 import { Icon, copyText } from "@getpaseo/plugin/client/react-native";
-import { BrandMark, Button, Callout, Disclosure, Divider, EmptyState, FieldLabel, LabelChip, MetaItem, PriorityMark, ProviderMark, SectionHeading, Segmented, Skeleton, StatusBadge, StatusMark, SurfaceProvider } from "./ui";
+import { BrandMark, Button, Callout, Disclosure, Divider, EmptyState, FieldLabel, LabelChip, MetaItem, PriorityMark, ProviderMark, SectionHeading, Skeleton, StatusBadge, SurfaceProvider, Tag, ToggleRow } from "./ui";
 import { tokensFor } from "./design";
 import { openExternalUrl } from "./open-link";
 import { MarkdownPreview } from "./markdown-preview";
 import { restoreLaunchSelection, type LaunchPreference } from "./launch-preferences";
 import { labelMappingConflict, mappedBaseBranch, mappingKey, mappingLabel, resolveMapping, type MappingSource, type ProjectMapping } from "../shared/mapping";
-import { activeFilterCount, issueLabelChips, labelRefDisplay, labelRefKey, quickLabels, toggleLabel, type WorkspaceLabel } from "./label-tools";
+import { activeFilterCount, issueLabelChips, quickLabels, type WorkspaceLabel } from "./label-tools";
 import { TicketBoard } from "./board";
-import { ListFilters, type CustomerChoice } from "./list-filters";
+import { ListToolbar, type CustomerChoice } from "./list-filters";
 import { CustomerRequests } from "./customer-requests";
 import { MappingView } from "./mapping-view";
 import { RemoteLaunches } from "./remote-launch";
@@ -66,7 +67,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
   const searchAll = useRpc(searchIssuesRpc);
   const getTemplate = useRpc(getDefaultPromptRpc), saveTemplate = useRpc(setDefaultPromptRpc);
   const getSettings = useRpc(getSettingsRpc), saveSettings = useRpc(setSettingsRpc);
-  const getLabels = useRpc(workspaceLabelsRpc), getCustomers = useRpc(customersRpc);
+  const getLabels = useRpc(workspaceLabelsRpc), getCustomers = useRpc(customersRpc), getCycles = useRpc(cyclesRpc);
   const [filter, setFilter] = useState<ListFilter>(DEFAULT_LIST_FILTER);
   const filterRef = useRef<ListFilter>(DEFAULT_LIST_FILTER);
   const [workspaceLabels, setWorkspaceLabels] = useState<WorkspaceLabel[]>([]);
@@ -75,6 +76,9 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
   const [labelsVersion, setLabelsVersion] = useState(0);
   const [customers, setCustomers] = useState<CustomerChoice[]>([]);
   const [customersAvailable, setCustomersAvailable] = useState(false);
+  const [cycleChoices, setCycleChoices] = useState<CycleChoice[]>([]);
+  const [cyclesError, setCyclesError] = useState<string | null>(null);
+  const [cyclesVersion, setCyclesVersion] = useState(0);
   // The list view (sort and filters) is saved once the saved one has been restored.
   const listViewRestored = useRef(false);
   const [markInProgress, setMarkInProgress] = useState(false);
@@ -306,6 +310,14 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
     void getCustomers({}).then((value) => { if (!cancelled) { setCustomers(value.customers); setCustomersAvailable(value.available); } }, () => {});
     return () => { cancelled = true; };
   }, [connection?.connected, getLabels, getCustomers, labelsVersion]);
+  // The viewer's teams' cycles feed the cycle filter.
+  useEffect(() => {
+    if (!connection?.connected) return;
+    let cancelled = false;
+    setCyclesError(null);
+    void getCycles({}).then((value) => { if (!cancelled) setCycleChoices(value.cycles); }, (error) => { if (!cancelled) setCyclesError(message(error)); });
+    return () => { cancelled = true; };
+  }, [connection?.connected, getCycles, cyclesVersion]);
 
   useEffect(() => {
     void getTemplate({}).then((result) => {
@@ -548,10 +560,20 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
     void copyText(detail.context).then(() => { setContextCopied(true); setTimeout(() => setContextCopied(false), 1600); }, () => setContextCopied(false));
   };
 
-  const connectionPill = connection?.connected ? <View style={{ flexDirection: "row", alignItems: "center", gap: 7, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, borderRadius: 999, paddingHorizontal: 11, paddingVertical: 6 }}>
-    <View style={{ width: 7, height: 7, borderRadius: 4, backgroundColor: colors.statusSuccess }} />
-    <Text style={{ ...t.muted, fontSize: 12, fontWeight: "600" }}>{connection.source === "environment" ? "Host key" : "Connected"}</Text>
+  const connectionPill = connection?.connected ? <View style={{ ...t.chip, flexDirection: "row", alignItems: "center", gap: 6, paddingVertical: 4 }}>
+    <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: colors.statusSuccess }} />
+    <Text style={t.cap}>{connection.source === "environment" ? "Host key" : "Connected"}</Text>
   </View> : null;
+
+  const dueColor = (dueDate: string | null) => {
+    const tone = dueTone(dueDate);
+    return tone === "overdue" ? colors.statusDanger : tone === "soon" ? colors.statusWarning : colors.foregroundMuted;
+  };
+
+  // The cycle a ticket is in: ink while it runs, muted before and after.
+  const cycleCell = (issue: Issue) => issue.cycle
+    ? <Text numberOfLines={1} style={{ ...t.num, color: cyclePhase(issue.cycle) === "current" ? colors.foreground : colors.foregroundMuted }}>{cycleName(issue.cycle)}</Text>
+    : <Text style={t.num}>—</Text>;
 
   const metaLine = (issue: Issue) => {
     const allChips = issueLabelChips(issue);
@@ -559,87 +581,84 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
     const extra = allChips.length - chips.length;
     const customerNames = (issue.customers ?? []).map((customer) => customer.name);
     const places = [issue.project, issue.team].filter(Boolean).join(" · ");
-    const due = issue.dueDate ? `Due ${formatIssueDate(issue.dueDate)}` : "";
-    const estimate = issue.estimate ? `${issue.estimate} pts` : "";
-    const dependencies = [issue.blockingCount ? `Blocks ${issue.blockingCount}` : "", issue.blockedByCount ? `Blocked by ${issue.blockedByCount}` : ""].filter(Boolean);
-    if (!places && !chips.length && !extra && !due && !estimate && !dependencies.length && !customerNames.length) return null;
-    return <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, minWidth: 0 }}>
-      {!!places && <Text numberOfLines={1} style={t.muted}>{places}</Text>}
+    const showCycle = compact && !!issue.cycle;
+    if (!places && !chips.length && !extra && !issue.dueDate && !issue.estimate && !issue.blockingCount && !issue.blockedByCount && !customerNames.length && !showCycle) return null;
+    return <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5, minWidth: 0 }}>
+      {!!places && <Text numberOfLines={1} style={{ ...t.muted, fontSize: 11.5, marginRight: 2 }}>{places}</Text>}
+      {showCycle && issue.cycle && <Tag icon="RefreshCcwDot" label={cycleName(issue.cycle)} t={t} />}
       {chips.map((chip) => <LabelChip key={chip.label} label={chip.label} color={chip.color} t={t} />)}
-      {extra > 0 && <Text style={t.muted}>+{extra}</Text>}
+      {extra > 0 && <Text style={t.num}>+{extra}</Text>}
       {!!customerNames.length && <LabelChip label={customerNames.length > 2 ? `${customerNames.slice(0, 2).join(", ")} +${customerNames.length - 2}` : customerNames.join(", ")} icon="Building2" t={t} />}
-      {due && <Text style={{ ...t.muted, color: colors.accent, fontSize: 11 }}>{due}</Text>}
-      {estimate && <Text style={{ ...t.muted, fontSize: 11 }}>{estimate}</Text>}
-      {dependencies.map((item) => <View key={item} style={{ backgroundColor: colors.surface2, borderRadius: 999, paddingHorizontal: 7, paddingVertical: 3 }}><Text style={{ color: colors.accent, fontSize: 11, fontWeight: "700" }}>{item}</Text></View>)}
+      {issue.dueDate && <Tag icon="CalendarClock" label={`Due ${formatShortDate(issue.dueDate)}`} color={dueColor(issue.dueDate)} t={t} />}
+      {!!issue.estimate && <Tag label={`${issue.estimate} pts`} t={t} />}
+      {issue.blockedByCount > 0 && <Tag icon="Lock" label={`Blocked by ${issue.blockedByCount}`} color={colors.statusWarning} t={t} />}
+      {issue.blockingCount > 0 && <Tag icon="Flag" label={`Blocks ${issue.blockingCount}`} t={t} />}
     </View>;
   };
 
+  const dateColumn = dateField === "priority" ? "Priority" : dateField === "dueDate" ? "Due" : dateField === "updatedAt" ? "Updated" : "Created";
   const renderIssueRow = (issue: Issue, index: number) => {
     const isHovered = hovered === issue.id;
-    const rightText = dateField === "priority" ? (hasPriority(issue.priority) ? formatPriority(issue.priority) : "—") : formatRelativeDate(issue[dateField] ?? "");
+    const rightText = dateField === "priority" ? (hasPriority(issue.priority) ? formatPriority(issue.priority) : "—") : dateField === "dueDate" && !issue.dueDate ? "—" : formatRelativeDate(issue[dateField] ?? "");
     const dependencyText = [issue.blockingCount ? `blocks ${issue.blockingCount}` : "", issue.blockedByCount ? `blocked by ${issue.blockedByCount}` : ""].filter(Boolean).join(", ");
-    return <Pressable key={issue.id} accessibilityRole="button" accessibilityLabel={`View ${issue.identifier}: ${issue.title}, ${issueStatus(issue)}, ${rightText}${dependencyText ? `, ${dependencyText}` : ""}`} disabled={Boolean(busy)} onPress={() => choose(issue)}
+    return <Pressable key={issue.id} accessibilityRole="button" accessibilityLabel={`View ${issue.identifier}: ${issue.title}, ${issueStatus(issue)}${issue.cycle ? `, ${cycleName(issue.cycle)}` : ""}, ${rightText}${dependencyText ? `, ${dependencyText}` : ""}`} disabled={Boolean(busy)} onPress={() => choose(issue)}
       onHoverIn={() => setHovered(issue.id)} onHoverOut={() => setHovered(null)}
-      style={({ pressed }) => ({ paddingHorizontal: 16, paddingVertical: compact ? 14 : 15, borderTopWidth: index ? 1 : 0, borderTopColor: colors.surface2, backgroundColor: pressed || isHovered ? colors.surface2 : colors.surface1, gap: 8 })}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 14, flexWrap: compact ? "wrap" : "nowrap" }}>
-        {!compact && <View style={{ width: 20, alignItems: "center" }}><PriorityMark priority={issue.priority} t={t} /></View>}
-        {!compact && <Text style={{ color: colors.accent, width: 82, fontFamily: "monospace", fontSize: 12 }}>{issue.identifier}</Text>}
+      style={({ pressed }) => ({ paddingHorizontal: 12, paddingVertical: compact ? 11 : 9, borderTopWidth: index ? 1 : 0, borderTopColor: colors.border, backgroundColor: pressed || isHovered ? colors.surface1 : colors.surface0, gap: 6 })}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 12 }}>
+        {!compact && <View style={{ width: 18, alignItems: "center" }}><PriorityMark priority={issue.priority} t={t} /></View>}
+        {!compact && <Text numberOfLines={1} style={{ ...t.num, width: 78 }}>{issue.identifier}</Text>}
         <View style={{ flex: 1, gap: 4, minWidth: 0 }}>
-          {compact && <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}>
+          {compact && <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
             <PriorityMark priority={issue.priority} t={t} />
-            <Text style={{ color: colors.accent, fontFamily: "monospace", fontSize: 12 }}>{issue.identifier}</Text>
+            <Text style={t.num}>{issue.identifier}</Text>
           </View>}
-          <Text numberOfLines={compact ? 2 : 1} style={{ ...t.strong, fontSize: 15, lineHeight: 21 }}>{issue.title}</Text>
+          <Text numberOfLines={compact ? 2 : 1} style={{ ...t.strong, fontSize: 13.5 }}>{issue.title}</Text>
           {metaLine(issue)}
         </View>
         {!compact && <>
-          <View style={{ width: 130 }}><StatusBadge status={issueStatus(issue)} statusType={issue.statusType} t={t} /></View>
-          <Text style={{ ...t.muted, width: 88, textAlign: "right" }}>{rightText}</Text>
-          <Icon name="ChevronRight" size={15} color={isHovered ? colors.accent : colors.foregroundMuted} />
+          <View style={{ width: 92 }}>{cycleCell(issue)}</View>
+          <View style={{ width: 128 }}><StatusBadge compact status={issueStatus(issue)} statusType={issue.statusType} t={t} /></View>
+          <Text numberOfLines={1} style={{ ...t.num, width: 72, textAlign: "right", color: dateField === "dueDate" && issue.dueDate ? dueColor(issue.dueDate) : colors.foregroundMuted }}>{rightText}</Text>
         </>}
-        {compact && <Icon name="ChevronRight" size={15} color={isHovered ? colors.accent : colors.foregroundMuted} />}
+        <Icon name="ChevronRight" size={14} color={isHovered ? colors.foreground : colors.border} />
       </View>
       {compact && <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-        <StatusBadge status={issueStatus(issue)} statusType={issue.statusType} t={t} /><Text style={t.muted}>{rightText}</Text>
+        <StatusBadge compact status={issueStatus(issue)} statusType={issue.statusType} t={t} /><Text style={t.num}>{rightText}</Text>
       </View>}
     </Pressable>;
   };
 
-  const settingsCard = <View style={{ ...t.card, gap: 14 }}>
+  const settingsCard = <View style={{ ...t.card, gap: 12 }}>
     <SectionHeading title="Settings" subtitle="Saved on this host and applied to the ticket list and new launches." icon="Settings" t={t} />
-    <FieldLabel title="Ticket status" icon="ListTodo" hint="when the agent starts" t={t} />
-    <Button title={markInProgress ? "Mark the ticket In Progress when the agent starts" : "Keep the ticket in its current state"} icon={markInProgress ? "Check" : "CircleDashed"} stretch chosen={markInProgress}
-      onPress={() => void run("Saving setting", async () => {
-        const next = !markInProgress;
+    <Divider t={t} />
+    <FieldLabel title="When an agent starts" t={t} />
+    <ToggleRow t={t} title="Mark the ticket In Progress" value={markInProgress} disabled={Boolean(busy)}
+      description="Only when its team has an In Progress state and the ticket is not already in one. What the agent may change in Linear is set below."
+      onChange={(next) => void run("Saving setting", async () => {
         setMarkInProgress(next);
         setMarkInProgress((await saveSettings({ markInProgress: next })).markInProgress);
       })} />
-    <Text style={t.muted}>This controls the launch-time status change. Agent access is configured separately below. The ticket only moves when its team has an In Progress state and it is not already in one.</Text>
+    <ToggleRow t={t} title="Let agents comment on, move and link their own ticket" value={agentLinearAccess} disabled={Boolean(busy)}
+      description="Each new agent gets linear_ticket tools that act only on the ticket it started from, using this host's Linear key; canceling or marking duplicate stays with people. Needs a key with write access. Existing agents keep what they started with."
+      onChange={(next) => void run("Saving setting", async () => {
+        setAgentLinearAccess(next);
+        setAgentLinearAccess((await saveSettings({ agentLinearAccess: next })).agentLinearAccess);
+      })} />
     <Divider t={t} spaced />
-    <FieldLabel title="Tickets shown" icon="Eye" hint="in the list and the status counts" t={t} />
-    <Button title={showClosed ? "Show completed, canceled and duplicated tickets" : "Hide completed, canceled and duplicated tickets"} icon={showClosed ? "Check" : "CircleDashed"} stretch chosen={showClosed}
-      onPress={() => void run("Updating ticket list", async () => {
-        const next = !showClosed;
+    <FieldLabel title="Ticket list" t={t} />
+    <ToggleRow t={t} title="Show completed, canceled and duplicated tickets" value={showClosed} disabled={Boolean(busy)}
+      description="Off keeps the list and the status counts on open work."
+      onChange={(next) => void run("Updating ticket list", async () => {
         setShowClosed(next);
         setShowClosed((await saveSettings({ showClosed: next })).showClosed);
         statusRef.current = null; setStatus(null); setIssues([]); setCursor(null);
         await loadIssues(undefined, { status: null });
         void refreshCounts();
       })} />
-    <Text style={t.muted}>Off keeps the list focused on open work; finished, canceled and duplicated tickets stay hidden from the list and the counts.</Text>
     <Divider t={t} spaced />
-    <FieldLabel title="Agent access to Linear" icon="KeyRound" hint="for agents started from a ticket" t={t} />
-    <Button title={agentLinearAccess ? "Agents can comment on, move and link their own ticket" : "Agents cannot change Linear"} icon={agentLinearAccess ? "Check" : "CircleDashed"} stretch chosen={agentLinearAccess}
-      onPress={() => void run("Saving setting", async () => {
-        const next = !agentLinearAccess;
-        setAgentLinearAccess(next);
-        setAgentLinearAccess((await saveSettings({ agentLinearAccess: next })).agentLinearAccess);
-      })} />
-    <Text style={t.muted}>On gives each new agent linear_ticket tools that act only on the ticket it started from, using this host's Linear key; canceling or marking duplicate stays with people. It needs a key with write access. Existing agents keep what they started with.</Text>
-    <Divider t={t} spaced />
-    <FieldLabel title="Repository mappings" icon="FolderGit2" hint="label, Linear project or team → Paseo project" t={t} />
+    <FieldLabel title="Repository mappings" hint="label, Linear project or team → Paseo project" t={t} />
     <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
-      <Button title="Manage repository mappings" icon="FolderGit2" size="sm" onPress={() => setView("mappings")} />
+      <Button title="Manage mappings" icon="FolderGit2" size="sm" onPress={() => setView("mappings")} />
       <Text style={{ ...t.muted, flex: 1, minWidth: 180 }}>{(() => {
         const labelCount = Object.keys(projectMappings).filter((key) => key.startsWith("label:")).length;
         const otherCount = Object.keys(projectMappings).length - labelCount;
@@ -647,10 +666,10 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
       })()}</Text>
     </View>
     <Divider t={t} spaced />
-    <FieldLabel title="Default prompt" icon="PenLine" hint="the system prompt used when you start an agent" t={t} />
+    <FieldLabel title="Default prompt" hint="the system prompt used when you start an agent" t={t} />
     {templateOpen ? <View style={{ gap: 8 }}>
       <TextInput accessibilityLabel="Default prompt template" editable={!busy} multiline maxLength={8000} value={templateText} onChangeText={setTemplateText}
-        placeholder="How the agent should work on this ticket…" placeholderTextColor={colors.foregroundMuted} style={{ ...t.mono, minHeight: 120, textAlignVertical: "top" }} />
+        placeholder="How the agent should work on this ticket…" placeholderTextColor={colors.foregroundMuted} style={{ ...t.input, ...t.mono, minHeight: 140, textAlignVertical: "top" }} />
       <Text style={t.muted}>Placeholders: {"{{ticket}}"} = ticket ID and title · {"{{instructions}}"} = the extra direction you type at launch · {"{{context}}"} = the ticket snapshot (required) · {"{{linear_access}}"} = what the agent may change in Linear (appended when missing).</Text>
       <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
         <Button title="Save default prompt" icon="Check" onPress={() => void run("Saving default prompt", async () => {
@@ -666,31 +685,29 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
       <Button title="Edit default prompt" icon="PenLine" size="sm" disabled={Boolean(busy)} onPress={() => { setTemplateText(templateSaved ?? builtinTemplate); setTemplateOpen(true); }} />
       <Text style={t.muted}>{templateSaved ? "A custom template is used for new agents." : "The built-in default is used for new agents."}</Text>
     </View>}
+    <Divider t={t} spaced />
     <Button title="Back to tickets" icon="ArrowLeft" size="sm" onPress={() => setView("list")} />
   </View>;
 
-  return <SurfaceProvider t={t} busy={Boolean(busy)}><ScrollView keyboardShouldPersistTaps="handled" onLayout={(event) => setSurfaceWidth(event.nativeEvent.layout.width)} style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: compact ? 16 : 28, gap: compact ? 18 : 22, width: "100%", maxWidth: 1280, alignSelf: "center" }}>
-    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 16, paddingBottom: 20, borderBottomWidth: 1, borderBottomColor: colors.border }}>
-      <View style={{ flexDirection: "row", alignItems: "center", gap: 15, flex: 1, minWidth: 230 }}>
-        <View style={{ width: 52, height: 52, borderRadius: 17, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, alignItems: "center", justifyContent: "center" }}>
-          <BrandMark brand="linear" label="Linear" theme={theme} size={26} radius={17} />
-        </View>
-        <View style={{ gap: 3, flex: 1 }}>
-          <Text style={{ ...t.eyebrow, textTransform: "uppercase" }}>Linear · My work</Text>
+  return <SurfaceProvider t={t} busy={Boolean(busy)}><ScrollView keyboardShouldPersistTaps="handled" onLayout={(event) => setSurfaceWidth(event.nativeEvent.layout.width)} style={{ flex: 1, backgroundColor: colors.surface0 }} contentContainerStyle={{ padding: compact ? 14 : 24, gap: compact ? 14 : 16, width: "100%", maxWidth: 1240, alignSelf: "center" }}>
+    <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12, paddingBottom: 12, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+      <View style={{ flexDirection: "row", alignItems: "center", gap: 10, flex: 1, minWidth: 200 }}>
+        <BrandMark brand="linear" label="Linear" theme={theme} size={18} />
+        <View style={{ gap: 1, flex: 1 }}>
+          <Text style={t.cap}>Linear · My work</Text>
           <Text style={t.title}>Linear tickets</Text>
-          <Text style={t.muted}>{selected ? "Review the ticket and configure your agent." : "Choose a ticket, review its context, and start an agent."}</Text>
         </View>
       </View>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
         {connectionPill}
         {connection?.connected && <>
-          <Button title="Connection" icon="Plug" iconOnly size="md" chosen={manageConnection} onPress={() => setManageConnection(!manageConnection)} />
-          <Button title="Settings" icon="Settings" iconOnly size="md" chosen={view === "settings"} onPress={() => setView(view === "settings" ? "list" : "settings")} />
+          <Button title="Connection" icon="Plug" iconOnly chosen={manageConnection} onPress={() => setManageConnection(!manageConnection)} />
+          <Button title="Settings" icon="Settings" iconOnly chosen={view === "settings"} onPress={() => setView(view === "settings" ? "list" : "settings")} />
           <Button title="Refresh tickets" icon="RefreshCw" iconOnly onPress={() => void run("Refreshing tickets", async () => { await loadIssues(); void refreshCounts(); })} />
         </>}
       </View>
     </View>
-    {busy && !ticketsLoading && <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}><ActivityIndicator color={colors.accent} /><Text style={t.muted}>{busy}…</Text></View>}
+    {busy && !ticketsLoading && <View style={{ flexDirection: "row", alignItems: "center", gap: 8 }}><ActivityIndicator size="small" color={colors.foregroundMuted} /><Text style={t.cap}>{busy}…</Text></View>}
     {error && <Callout message={error} tone="danger" t={t} />}
 
     {!connection?.connected ? <View style={{ ...t.card, gap: 14 }}>
@@ -701,9 +718,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
           "Paste it below, or set LINEAR_API_KEY in the daemon environment.",
           "A read-only key covers browsing. Write permission is needed for status changes and agent access to Linear.",
         ].map((step, index) => <View key={step} style={{ flexDirection: "row", gap: 10, alignItems: "flex-start" }}>
-          <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: colors.surface2, alignItems: "center", justifyContent: "center" }}>
-            <Text style={{ color: colors.accent, fontSize: 11, fontWeight: "700" }}>{index + 1}</Text>
-          </View>
+          <Text style={{ ...t.num, fontWeight: "600", width: 20, lineHeight: 21 }}>{String(index + 1).padStart(2, "0")}</Text>
           <Text style={{ ...t.body, flex: 1 }}>{step}</Text>
         </View>)}
       </View>
@@ -726,7 +741,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
           <Text style={t.muted}>{connection.source === "environment" ? "Key supplied by the daemon environment (LINEAR_API_KEY)." : "Key saved on this Paseo host."}</Text>
         </View>
         {connection.source !== "environment" && <Button title="Disconnect" icon="Unplug" tone="danger" onPress={() => void run("Disconnecting", async () => {
-          setConnection(await disconnect({})); setIssues([]); setCounts(null); setLastUpdatedAt(null); setSearchResults([]); setSearchError(null); setSelected(null); setAgent(null); setCursor(null); statusRef.current = null; setStatus(null); setQuery(""); setWorkspaceLabels([]); setCustomers([]); setCustomersAvailable(false);
+          setConnection(await disconnect({})); setIssues([]); setCounts(null); setLastUpdatedAt(null); setSearchResults([]); setSearchError(null); setSelected(null); setAgent(null); setCursor(null); statusRef.current = null; setStatus(null); setQuery(""); setWorkspaceLabels([]); setCustomers([]); setCustomersAvailable(false); setCycleChoices([]);
         })} />}
       </View>}
 
@@ -740,12 +755,12 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
           {/^https:\/\/linear\.app\//.test(selected.url) && <Button title="Open in Linear" icon="ExternalLink" onPress={() => void run("Opening Linear", async () => { await openExternalUrl(selected.url, { platform: layout.platform, linking: Linking }); })} />}
         </View>
         <View style={{ flexDirection: splitDetail ? "row" : "column", alignItems: "flex-start", gap: 20 }}>
-          <View style={{ ...t.card, gap: 14, flex: splitDetail ? 1.15 : undefined, width: splitDetail ? undefined : "100%", minWidth: 0, borderTopWidth: 3, borderTopColor: colors.accent }}>
+          <View style={{ ...t.card, gap: 14, flex: splitDetail ? 1.15 : undefined, width: splitDetail ? undefined : "100%", minWidth: 0 }}>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 10 }}>
-                <View style={{ flexDirection: "row", alignItems: "center", gap: 6, backgroundColor: colors.surface2, borderRadius: 999, paddingHorizontal: 10, paddingVertical: 5 }}>
-                  <Icon name="Ticket" size={13} color={colors.accent} />
-                  <Text style={{ color: colors.accent, fontSize: 12, fontWeight: "700", fontFamily: "monospace" }}>{current.identifier}</Text>
+                <View style={{ ...t.chip, flexDirection: "row", alignItems: "center", gap: 5, paddingVertical: 3 }}>
+                  <Icon name="Ticket" size={11} color={colors.foregroundMuted} />
+                  <Text selectable style={{ ...t.num, color: colors.foreground, fontWeight: "600" }}>{current.identifier}</Text>
                 </View>
                 <PriorityMark priority={current.priority} t={t} showLabel />
               </View>
@@ -753,9 +768,10 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
             </View>
             <Text style={t.cardTitle}>{current.title}</Text>
 
-            <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 14, backgroundColor: colors.surface0, borderRadius: 12, borderWidth: 1, borderColor: colors.border, padding: 14 }}>
+            <View style={{ flexDirection: "row", flexWrap: "wrap", columnGap: 14, rowGap: 12, borderTopWidth: 1, borderBottomWidth: 1, borderColor: colors.border, paddingVertical: 12 }}>
               <MetaItem icon="Folder" label="Project" value={current.project || "—"} t={t} />
               <MetaItem icon="Users" label="Team" value={current.team || "—"} t={t} />
+              {current.cycle && <MetaItem icon="RefreshCcwDot" label="Cycle" value={[cycleName(current.cycle), cycleRange(current.cycle)].filter(Boolean).join(" · ")} t={t} />}
               <MetaItem icon="Tag" label="Labels" chips={issueLabelChips(current).map(({ label, color }) => ({ label, color }))} t={t} />
               {current.assignee !== undefined && <MetaItem icon="UserRound" label="Assignee" value={current.assignee || "Unassigned"} t={t} />}
               <MetaItem icon="Calendar" label="Created" value={formatIssueDate(current.createdAt)} t={t} />
@@ -776,11 +792,11 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
               {showRelatedTickets && <View style={{ gap: 8 }}>
                 <FieldLabel title="Related tickets" icon="GitBranch" hint="your assigned tickets are highlighted" t={t} />
                 {relatedTickets.map((ticket) => <Pressable key={`${ticket.relationLabel}:${ticket.id}`} accessibilityRole="button" accessibilityLabel={`View ${ticket.relationLabel} ticket ${ticket.identifier}: ${ticket.title}${ticket.assignedToViewer ? ", assigned to you" : ""}`} onPress={() => chooseRelated(ticket)}
-                style={({ pressed }) => ({ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, borderWidth: ticket.assignedToViewer ? 2 : 1, borderColor: ticket.assignedToViewer ? colors.accent : colors.border, borderRadius: 10, padding: 10, backgroundColor: pressed || ticket.assignedToViewer ? colors.surface2 : colors.surface0 })}>
-                  <Text style={{ ...t.eyebrow, color: colors.accent, width: 76, textTransform: "capitalize" }}>{ticket.relationLabel}</Text>
-                  <Text style={{ ...t.mono, color: colors.accent }}>{ticket.identifier}</Text>
+                style={({ pressed }) => ({ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8, borderWidth: 1, borderColor: colors.border, borderLeftWidth: ticket.assignedToViewer ? 2 : 1, borderLeftColor: ticket.assignedToViewer ? colors.foreground : colors.border, borderRadius: t.radius.md, paddingVertical: 8, paddingHorizontal: 10, backgroundColor: pressed ? colors.surface1 : colors.surface0 })}>
+                  <Text style={{ ...t.cap, width: 76 }}>{ticket.relationLabel}</Text>
+                  <Text style={t.num}>{ticket.identifier}</Text>
                   <Text numberOfLines={1} style={{ ...t.strong, flex: 1, minWidth: 140 }}>{ticket.title}</Text>
-                  <Text style={{ ...t.muted, color: ticket.assignedToViewer ? colors.accent : colors.foregroundMuted, fontWeight: ticket.assignedToViewer ? "700" : "400" }}>{ticket.assignedToViewer ? "Assigned to you" : ticket.assignee || "Unassigned"}</Text>
+                  <Text style={{ ...t.muted, color: ticket.assignedToViewer ? colors.foreground : colors.foregroundMuted, fontWeight: ticket.assignedToViewer ? "700" : "400" }}>{ticket.assignedToViewer ? "Assigned to you" : ticket.assignee || "Unassigned"}</Text>
                   {!!ticket.status && <StatusBadge status={ticket.status} statusType={ticket.statusType} t={t} />}
                   <Icon name="ChevronRight" size={14} color={colors.foregroundMuted} />
                 </Pressable>)}
@@ -801,7 +817,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
             <Divider t={t} spaced />
             <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
               <FieldLabel title="Description" icon="FileText" t={t} />
-              {detailLoading && <ActivityIndicator color={colors.accent} size="small" />}
+              {detailLoading && <ActivityIndicator color={colors.foregroundMuted} size="small" />}
             </View>
             {detailLoading && !detail && <View style={{ gap: 9 }}><Skeleton t={t} width="100%" height={12} /><Skeleton t={t} width="92%" height={12} /><Skeleton t={t} width="64%" height={12} /></View>}
             {detailError && <Callout t={t} tone="danger" message={detailError} action={<Button title="Retry" icon="RefreshCw" size="sm" onPress={() => setDetailVersion((value) => value + 1)} />} />}
@@ -812,7 +828,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
                 <Button title={showContext ? "Hide agent context" : "Preview agent context"} icon="FileText" onPress={() => setShowContext(!showContext)} />
                 <Button title={contextCopied ? "Copied" : "Copy context"} icon={contextCopied ? "Check" : "Copy"} onPress={copyContext} />
               </View>
-              {showContext && <ScrollView style={{ maxHeight: 320, backgroundColor: colors.surface0, borderRadius: 10, borderWidth: 1, borderColor: colors.border }} contentContainerStyle={{ padding: 14 }} nestedScrollEnabled>
+              {showContext && <ScrollView style={{ maxHeight: 320, backgroundColor: colors.surface1, borderRadius: t.radius.md, borderWidth: 1, borderColor: colors.border }} contentContainerStyle={{ padding: 14 }} nestedScrollEnabled>
                 <Text selectable style={t.mono}>{detail.context}</Text>
               </ScrollView>}
             </>}
@@ -829,7 +845,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
             <SectionHeading title="Start a ticket agent" subtitle="Choose a workspace and model, then add any direction." icon="Bot" t={t} />
             {optionsError && <Callout t={t} message={optionsError} action={<Button title="Reload" icon="RefreshCw" size="sm" onPress={() => void loadOptions()} />} />}
 
-            <SectionHeading title="1. Workspace" subtitle="Choose where the agent will work." icon="Folder" t={t} />
+            <SectionHeading index={1} title="Workspace" subtitle="Choose where the agent will work." t={t} />
             {hosts.length > 1 && <>
               <FieldLabel title="Host" icon="Server" hint="the machine the agent runs on" t={t} />
               <ChoicePicker label="Hosts" icon="Server" placeholder="Choose a host" value={targetHost} t={t} disabled={Boolean(busy)}
@@ -858,7 +874,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
             {project?.projectKind === "git" && !remote && <>
               <FieldLabel title="Base branch" icon="GitBranch" hint="new worktree starts here" t={t} />
               <ChoicePicker label="Branches" icon="GitBranch" placeholder="Choose a base branch" options={branches} value={baseBranch} onChange={(id) => { mappedFor.current = selected?.id ?? null; setWantedBranch(null); setMappingReason(null); setBaseBranch(id); }} t={t} disabled={Boolean(busy) || branchesLoading} />
-              {branchesLoading && <ActivityIndicator color={colors.accent} />}
+              {branchesLoading && <ActivityIndicator color={colors.foregroundMuted} />}
               {branchesError && <Callout t={t} tone="danger" message={branchesError} />}
               {!branchesLoading && !branches.length && !branchesError && <Callout t={t} tone="info" message="No branches found. The repository needs at least one commit." />}
               <Text style={t.muted}>Creates a new ticket branch in its own worktree from this branch. Remote branches use the locally fetched version.</Text>
@@ -867,13 +883,13 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
             {project && project.projectKind !== "git" && <Text style={t.muted}>The agent will work in this project’s directory.</Text>}
 
             <Divider t={t} spaced />
-            <SectionHeading title="2. Agent" subtitle="Choose a provider and model." icon="Bot" t={t} />
+            <SectionHeading index={2} title="Agent" subtitle="Choose a provider and model." t={t} />
             <FieldLabel title="Provider" icon="Bot" hint={`${models.length} model${models.length === 1 ? "" : "s"} available`} t={t} />
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               {providerGroups.map((group) => <Button key={group} leading={<ProviderMark provider={group} theme={theme} size={15} />} title={`${group} · ${models.filter((model) => model.provider === group).length}`} chosen={providerGroup === group}
                 onPress={() => { if (group !== providerGroup) selectProvider(group); }} />)}
             </View>
-            {optionsLoading && <View style={{ gap: 9 }}><Skeleton t={t} width="40%" height={12} /><Skeleton t={t} width="100%" height={48} radius={10} /></View>}
+            {optionsLoading && <View style={{ gap: 9 }}><Skeleton t={t} width="40%" height={12} /><Skeleton t={t} width="100%" height={40} radius={4} /></View>}
             {!optionsLoading && !models.length && <Callout t={t} tone="info" message="Configure an agent provider in Paseo, then reload the choices." />}
             {providerGroup && <>
               <FieldLabel title="Model" icon="Cpu" t={t} />
@@ -896,7 +912,7 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
             <Button title="Reload projects and models" icon="RefreshCw" size="sm" disabled={optionsLoading} onPress={() => void loadOptions()} />
 
             <Divider t={t} spaced />
-            <SectionHeading title="3. Direction" subtitle="Ticket context is included automatically." icon="MessageSquare" t={t} />
+            <SectionHeading index={3} title="Direction" subtitle="Ticket context is included automatically." t={t} />
             <FieldLabel title="Additional instructions" icon="MessageSquare" hint="optional" t={t} />
             <TextInput accessibilityLabel="Additional instructions for the agent" editable={!busy} multiline maxLength={10000} value={instructions} onChangeText={setInstructions}
               placeholder="Anything the agent should know before it starts…" placeholderTextColor={colors.foregroundMuted} style={{ ...t.input, minHeight: 84, textAlignVertical: "top" }} />
@@ -907,9 +923,9 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
               <Text style={{ ...t.muted, flex: 1, minWidth: 160 }}>{markInProgress ? "Ticket will be marked In Progress at launch." : "Ticket stays in its current state at launch."} {templateSaved ? "Custom default prompt active." : "Built-in default prompt."}</Text>
             </View>
 
-            <View style={{ backgroundColor: colors.surface0, borderRadius: t.radius.md, padding: 16, marginTop: 4, gap: 12 }}>
+            <View style={{ backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border, borderRadius: t.radius.md, padding: 14, marginTop: 4, gap: 10 }}>
               <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 8 }}>
-                <Icon name={agentLinearAccess ? "KeyRound" : "Lock"} size={16} color={colors.foregroundMuted} />
+                <Icon name={agentLinearAccess ? "KeyRound" : "Lock"} size={14} color={colors.foregroundMuted} />
                 <Text style={{ ...t.muted, flex: 1 }}>{agentLinearAccess && !remote ? "Linear tools enabled: the agent can comment, update status, and attach links to this ticket."
                   : agentLinearAccess ? `Linear tools need this host's key, so the agent on ${targetLabel} is instructed to leave Linear unchanged unless you ask.`
                     : "Linear access disabled: the agent is instructed to leave Linear unchanged unless you ask."}</Text>
@@ -923,65 +939,28 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
           </View>}
         </View>
       </> : <>
-        <View style={{ ...t.card, gap: 16 }}>
-          <View style={{ ...t.input, paddingVertical: 0, flexDirection: "row", alignItems: "center", gap: 10 }}>
-            <Icon name="Search" size={17} color={colors.foregroundMuted} />
-            <TextInput accessibilityLabel="Search tickets" value={query} onChangeText={setQuery} placeholder="Search loaded tickets — and all of Linear…" placeholderTextColor={colors.foregroundMuted} style={{ color: colors.foreground, paddingVertical: 12, fontSize: 14, flex: 1, minWidth: 0 }} />
-            {!!query && <Pressable accessibilityRole="button" accessibilityLabel="Clear search" style={({ pressed }) => ({ minWidth: t.touchTarget, minHeight: t.touchTarget, alignItems: "center", justifyContent: "center", opacity: pressed ? 0.6 : 1 })} onPress={() => setQuery("")}><Icon name="X" size={15} color={colors.foregroundMuted} /></Pressable>}
-          </View>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <Segmented t={t} label="Layout" value={layoutMode} disabled={Boolean(busy)} onChange={(value) => {
-              setLayoutMode(value);
-              // Columns already split tickets by status; a status chip would leave a single column.
-              if (value === "board" && status) changeStatus(null);
-            }} options={[{ value: "list" as const, label: "List", icon: "List" }, { value: "board" as const, label: "Board", icon: "Columns3" }]} />
-          </View>
-          {(() => {
-            const quick = quickLabels(issues, filter.labels);
-            return quick.length ? <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-              {quick.map(({ ref, color }) => {
-                const chosen = filter.labels.some((item) => labelRefKey(item) === labelRefKey(ref));
-                return <Button key={labelRefKey(ref)} size="sm" title={labelRefDisplay(ref)} chosen={chosen}
-                  leading={<View style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: color ?? colors.accent }} />}
-                  onPress={() => changeFilter(toggleLabel(filter, ref))} />;
-              })}
-            </View> : null;
-          })()}
-          {layoutMode === "list" && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-            <FieldLabel title="Status" icon="ListFilter" t={t} />
-            <Button size="sm" title={`All · ${counts ? (counts.complete ? counts.total : `${counts.total}+`) : issues.length}`} chosen={status === null} onPress={() => changeStatus(null)} />
-            {statuses.map(([name, count]) => <Button key={name} size="sm" title={`${name} · ${count}`} chosen={status === name} leading={<StatusMark status={name} statusType={statusTypeFor(name)} t={t} />}
-              onPress={() => changeStatus(status === name ? null : name)} />)}
-          </View>}
-          <Disclosure title={`Filters and sort${activeFilterCount(filter) + (dependency !== "all" ? 1 : 0) ? ` · ${activeFilterCount(filter) + (dependency !== "all" ? 1 : 0)} active` : ""}`} t={t}>
-            <ListFilters t={t} filter={filter} onChange={changeFilter} labels={workspaceLabels} labelsError={labelsError} onRetryLabels={() => setLabelsVersion((value) => value + 1)}
-              customers={customers} customersAvailable={customersAvailable} disabled={Boolean(busy)} />
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
-              <FieldLabel title="Dependencies" icon="GitBranch" t={t} />
-              <Button size="sm" title="All" chosen={dependency === "all"} onPress={() => changeDependency("all")} />
-              <Button size="sm" title="Blocking others" icon="Flag" chosen={dependency === "blocking"} onPress={() => changeDependency(dependency === "blocking" ? "all" : "blocking")} />
-              <Button size="sm" title="Blocked" icon="Lock" chosen={dependency === "blocked"} onPress={() => changeDependency(dependency === "blocked" ? "all" : "blocked")} />
-            </View>
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 12 }}>
-              <FieldLabel title="Sort" icon="ArrowDownUp" t={t} />
-              <Segmented t={t} label="Sort field" value={dateField} onChange={(value) => setDateField(value)}
-                options={[{ value: "updatedAt" as SortField, label: "Updated", icon: "Clock" }, { value: "createdAt" as SortField, label: "Created", icon: "Calendar" }, { value: "dueDate" as SortField, label: "Due", icon: "CalendarClock" }, { value: "priority" as SortField, label: "Priority", icon: "Flag" }]} />
-              <Segmented t={t} label="Sort direction" value={dateDirection} onChange={(value) => setDateDirection(value)}
-                options={[{ value: "newest" as SortDirection, label: dateField === "dueDate" ? "Latest" : dateField === "priority" ? "Highest" : "Newest", icon: "ArrowDown" }, { value: "oldest" as SortDirection, label: dateField === "dueDate" ? "Soonest" : dateField === "priority" ? "Lowest" : "Oldest", icon: "ArrowUp" }]} />
-            </View>
-          </Disclosure>
-          {!!(status || query || dependency !== "all" || activeFilterCount(filter)) && <Button size="sm" title="Clear filters" icon="X" onPress={clearFilters} />}
-        </View>
+        <ListToolbar t={t} disabled={Boolean(busy)} query={query} onQuery={setQuery}
+          layoutMode={layoutMode} onLayout={(value) => {
+            setLayoutMode(value);
+            // Columns already split tickets by status; a status filter would leave a single column.
+            if (value === "board" && status) changeStatus(null);
+          }}
+          filter={filter} onFilter={changeFilter}
+          status={status} onStatus={changeStatus} statuses={statuses} statusTypeFor={statusTypeFor}
+          allCount={counts ? (counts.complete ? String(counts.total) : `${counts.total}+`) : String(issues.length)}
+          dependency={dependency} onDependency={changeDependency}
+          sortField={dateField} sortDirection={dateDirection} onSortField={setDateField} onSortDirection={setDateDirection}
+          labels={workspaceLabels} labelsError={labelsError} onRetryLabels={() => setLabelsVersion((value) => value + 1)} quickLabels={quickLabels(issues, filter.labels)}
+          customers={customers} customersAvailable={customersAvailable}
+          cycles={cycleChoices} cyclesError={cyclesError} onRetryCycles={() => setCyclesVersion((value) => value + 1)}
+          onClear={clearFilters} />
 
-        <View style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8 }}>
-          <Text style={{ ...t.muted, fontWeight: "600" }}>{visible.length} of {issues.length} tickets{!showClosed ? " (open)" : ""}{cursor ? " loaded" : ""}{status ? ` · ${status}` : ""}{lastUpdatedAt ? ` · Updated ${formatRelativeDate(lastUpdatedAt)}` : ""}</Text>
-          <Text style={t.muted}>Sorted by {dateField === "priority" ? (dateDirection === "newest" ? "priority · highest first" : "priority · lowest first") : dateField === "dueDate" ? (dateDirection === "newest" ? "due date · latest first" : "due date · soonest first") : dateField === "updatedAt" ? (dateDirection === "newest" ? "last updated · newest first" : "last updated · oldest first") : dateDirection === "newest" ? "date created · newest first" : "date created · oldest first"}</Text>
-        </View>
+        <Text style={t.cap}>{visible.length} of {issues.length} {cursor ? "loaded " : ""}tickets{!showClosed ? " · open" : ""}{lastUpdatedAt ? ` · updated ${formatRelativeDate(lastUpdatedAt)}` : ""}</Text>
 
         {!busy && !visible.length && <EmptyState t={t} icon={issues.length ? "Search" : "CircleCheck"} title={issues.length ? "No matching tickets" : "You’re all caught up"}
           description={issues.length ? "Try another status or a different search term."
             : activeFilterCount(filter) || status || dependency !== "all" ? "No tickets match these filters."
-              : showClosed ? "Assigned tickets will appear here as soon as Linear has them." : "No open tickets are assigned to you right now. Enable the closed-states setting to also see finished work."}
+              : showClosed ? "Assigned tickets will appear here as soon as Linear has them." : "No open tickets are assigned to you right now. Turn on closed tickets in Settings to see finished work too."}
           action={!!(status || query || dependency !== "all" || activeFilterCount(filter)) ? <Button title="Clear filters" icon="X" onPress={clearFilters} /> : undefined} />}
 
         {layoutMode === "board" && !!visible.length && <TicketBoard t={t} issues={visible} disabled={Boolean(busy)} onOpen={choose}
@@ -989,48 +968,49 @@ export function LinearTicketsSurface({ theme, layout, navigation, host }: Plugin
           countsByName={query.trim() ? null : counts?.byName ?? null}
           canLoadMore={Boolean(cursor)} onLoadAll={() => void run("Loading all tickets", loadAllIssues)} />}
 
-        {layoutMode === "list" && (!!visible.length || ticketsLoading) && <View style={{ backgroundColor: colors.surface1, borderRadius: 14, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
-          {!compact && <View style={{ flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 16, paddingVertical: 11, backgroundColor: colors.surface2 }}>
-            <View style={{ width: 20 }} />
-            <Text style={{ ...t.eyebrow, width: 82 }}>Issue</Text>
-            <Text style={{ ...t.eyebrow, flex: 1 }}>Title</Text>
-            <Text style={{ ...t.eyebrow, width: 130 }}>Status</Text>
-            <Text style={{ ...t.eyebrow, width: 88, textAlign: "right" }}>{dateField === "priority" ? "Priority" : dateField === "dueDate" ? "Due date" : dateField === "updatedAt" ? "Updated" : "Created"}</Text>
+        {layoutMode === "list" && (!!visible.length || ticketsLoading) && <View style={{ borderRadius: t.radius.md, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
+          {!compact && <View style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingVertical: 8, backgroundColor: colors.surface1, borderBottomWidth: 1, borderBottomColor: colors.border }}>
+            <View style={{ width: 18 }} />
+            <Text style={{ ...t.cap, width: 78 }}>Issue</Text>
+            <Text style={{ ...t.cap, flex: 1 }}>Title</Text>
+            <Text style={{ ...t.cap, width: 92 }}>Cycle</Text>
+            <Text style={{ ...t.cap, width: 128 }}>Status</Text>
+            <Text style={{ ...t.cap, width: 72, textAlign: "right" }}>{dateColumn}</Text>
             <View style={{ width: 14 }} />
           </View>}
-          {ticketsLoading && !visible.length && [0, 1, 2, 3].map((row) => <View key={row} style={{ flexDirection: "row", alignItems: "center", gap: 14, paddingHorizontal: 16, paddingVertical: 18, borderTopWidth: row ? 1 : 0, borderTopColor: colors.surface2 }}>
-            <Skeleton t={t} width={14} height={14} radius={7} />
-            <Skeleton t={t} width={64} height={12} />
-            <Skeleton t={t} width={`${52 + row * 8}%`} height={14} />
+          {ticketsLoading && !visible.length && [0, 1, 2, 3].map((row) => <View key={row} style={{ flexDirection: "row", alignItems: "center", gap: 12, paddingHorizontal: 12, paddingVertical: 14, borderTopWidth: row ? 1 : 0, borderTopColor: colors.border }}>
+            <Skeleton t={t} width={12} height={12} />
+            <Skeleton t={t} width={60} height={10} />
+            <Skeleton t={t} width={`${52 + row * 8}%`} height={12} />
             <View style={{ flex: 1 }} />
-            <Skeleton t={t} width={86} height={18} radius={9} />
+            <Skeleton t={t} width={80} height={12} />
           </View>)}
           {visible.map((issue, index) => renderIssueRow(issue, index))}
         </View>}
 
-        {layoutMode === "board" && ticketsLoading && !visible.length && <View style={{ flexDirection: "row", gap: 14 }}>
-          {[0, 1, 2].map((column) => <View key={column} style={{ width: compact ? 272 : 304, gap: 10 }}>
-            <Skeleton t={t} width={120} height={14} />
-            <Skeleton t={t} width="100%" height={96} radius={12} />
-            <Skeleton t={t} width="100%" height={96} radius={12} />
+        {layoutMode === "board" && ticketsLoading && !visible.length && <View style={{ flexDirection: "row", gap: 12 }}>
+          {[0, 1, 2].map((column) => <View key={column} style={{ width: compact ? 264 : 288, gap: 8 }}>
+            <Skeleton t={t} width={120} height={12} />
+            <Skeleton t={t} width="100%" height={92} radius={4} />
+            <Skeleton t={t} width="100%" height={92} radius={4} />
           </View>)}
         </View>}
 
-        {cursor && <View style={{ ...t.card, alignItems: "center", gap: 10 }}>
-          <Text style={{ ...t.muted, textAlign: "center" }}>Search and sorting apply to loaded tickets. Load all to include every ticket in this view.</Text>
-          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, justifyContent: "center" }}>
-            <Button title="Load more" icon="ChevronDown" onPress={() => void run("Loading tickets", async () => { await loadIssues(cursor); })} />
-            <Button title="Load all tickets" icon="Layers" onPress={() => void run("Loading all tickets", loadAllIssues)} />
+        {cursor && <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 10, padding: 12, borderWidth: 1, borderStyle: "dashed", borderColor: colors.border, borderRadius: t.radius.md }}>
+          <Text style={{ ...t.muted, flex: 1, minWidth: 200 }}>Search and sorting apply to loaded tickets. Load all to include every ticket in this view.</Text>
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
+            <Button title="Load more" icon="ChevronDown" size="sm" onPress={() => void run("Loading tickets", async () => { await loadIssues(cursor); })} />
+            <Button title="Load all" icon="Layers" size="sm" onPress={() => void run("Loading all tickets", loadAllIssues)} />
           </View>
         </View>}
 
         {searchTerm.length >= 2 && (searching || searchResults.length > 0 || searchError) && <View style={{ ...t.card, gap: 12 }}>
           <View style={{ flexDirection: "row", alignItems: "flex-start", justifyContent: "space-between", gap: 8 }}>
             <SectionHeading title="Across Linear" subtitle={`Workspace-wide matches for “${searchTerm}”`} icon="Search" t={t} />
-            {searching && <ActivityIndicator color={colors.accent} size="small" />}
+            {searching && <ActivityIndicator color={colors.foregroundMuted} size="small" />}
           </View>
           {searchError && <Callout t={t} tone="danger" message={searchError} action={<Button title="Retry" icon="RefreshCw" size="sm" onPress={() => setSearchVersion((value) => value + 1)} />} />}
-          {remoteVisible.length ? <View style={{ backgroundColor: colors.surface1, borderRadius: 12, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
+          {remoteVisible.length ? <View style={{ borderRadius: t.radius.md, overflow: "hidden", borderWidth: 1, borderColor: colors.border }}>
             {remoteVisible.map((issue, index) => renderIssueRow(issue, index))}
           </View> : !searching && !searchError && <Text style={t.muted}>No other tickets in this workspace match “{searchTerm}”.</Text>}
         </View>}

@@ -7,7 +7,7 @@ import { DEFAULT_LIST_FILTER } from "../shared/contracts";
 import { TicketCache } from "./cache";
 import { buildPrompt, normalizeIssue } from "./context";
 import { Credentials } from "./credentials";
-import { CUSTOMERS_QUERY, LinearService, LIST_ISSUES_QUERY, WORKSPACE_LABELS_QUERY, listIssueFilter, listViewKey, type Post } from "./linear";
+import { CUSTOMERS_QUERY, LinearService, LIST_ISSUES_QUERY, VIEWER_CYCLES_QUERY, WORKSPACE_LABELS_QUERY, listIssueFilter, listViewKey, type Post } from "./linear";
 import { Settings } from "./settings";
 
 const service = (post: Post) => new LinearService({ read: async () => ({ key: "lin_api_test", source: "saved" as const }) } as unknown as Credentials, post);
@@ -34,12 +34,48 @@ test("customer filters select specific customers or any customer request", () =>
   assert.deepEqual(listIssueFilter(undefined, false, undefined, { ...DEFAULT_LIST_FILTER, anyCustomer: true }).and, [{ customerCount: { gt: 0 } }]);
 });
 
+test("cycle filters match relative cycles across teams, cycles by ID, or no cycle", () => {
+  assert.deepEqual(listIssueFilter(undefined, false, undefined, { ...DEFAULT_LIST_FILTER, cycles: ["active"] }).and, [{ cycle: { isActive: { eq: true } } }]);
+  assert.deepEqual(listIssueFilter(undefined, false, undefined, { ...DEFAULT_LIST_FILTER, cycles: ["cy-2", "none", "next", "cy-1", "next"] }).and, [
+    { or: [{ cycle: { isNext: { eq: true } } }, { cycle: { null: true } }, { cycle: { id: { in: ["cy-1", "cy-2"] } } }] },
+  ]);
+  assert.equal(listIssueFilter(undefined, false, undefined, DEFAULT_LIST_FILTER).and, undefined);
+});
+
+test("issues carry their cycle, and a missing cycle is null", () => {
+  const issue = normalizeIssue({ id: "i-1", title: "T", cycle: { id: "cy-1", number: 42, name: null, startsAt: "2026-12-07T00:00:00.000Z", endsAt: "2026-12-21T00:00:00.000Z" } });
+  assert.deepEqual(issue.cycle, { id: "cy-1", number: 42, name: "", startsAt: "2026-12-07T00:00:00.000Z", endsAt: "2026-12-21T00:00:00.000Z" });
+  assert.equal(normalizeIssue({ id: "i-2", title: "T", cycle: null }).cycle, null);
+  assert.match(LIST_ISSUES_QUERY, /cycle \{ id number name startsAt endsAt \}/);
+});
+
+test("cycles come from the viewer's teams with cycles enabled, ordered by start", async () => {
+  const queries: string[] = [];
+  const linear = service(async (_key, query) => {
+    queries.push(query);
+    return { viewer: { teams: { nodes: [
+      { name: "Web", key: "WEB", cyclesEnabled: true, cycles: { nodes: [
+        { id: "w-2", number: 8, name: "", startsAt: "2026-12-21", endsAt: "2027-01-04", isNext: true },
+        { id: "w-1", number: 7, name: "Polish", startsAt: "2026-12-07", endsAt: "2026-12-21", isActive: true },
+      ] } },
+      { name: "Ops", key: "OPS", cyclesEnabled: false, cycles: { nodes: [{ id: "o-1", number: 1, startsAt: "2026-12-07", endsAt: "2026-12-21" }] } },
+    ] } } };
+  });
+  const { cycles } = await linear.cycles();
+  assert.deepEqual(queries, [VIEWER_CYCLES_QUERY]);
+  assert.deepEqual(cycles.map((item) => [item.id, item.teamKey, item.number, item.name, item.isActive, item.isNext]), [["w-1", "WEB", 7, "Polish", true, false], ["w-2", "WEB", 8, "", false, true]]);
+});
+
 test("list view keys ignore filter order but not content", () => {
   const a = listViewKey({ ...DEFAULT_LIST_FILTER, labels: [{ group: "Area", name: "A" }, { group: "Area", name: "B" }] }, false);
   const b = listViewKey({ ...DEFAULT_LIST_FILTER, labels: [{ group: "Area", name: "B" }, { group: "Area", name: "A" }] }, false);
   assert.equal(a, b);
   assert.notEqual(a, listViewKey({ ...DEFAULT_LIST_FILTER, labels: [{ group: "Area", name: "A" }] }, false));
   assert.notEqual(a, listViewKey({ ...DEFAULT_LIST_FILTER, labels: [{ group: "Area", name: "A" }, { group: "Area", name: "B" }] }, true));
+  assert.notEqual(a, listViewKey({ ...DEFAULT_LIST_FILTER, labels: [{ group: "Area", name: "A" }, { group: "Area", name: "B" }], cycles: ["active"] }, false));
+  // Views saved before the cycle filter existed keep their cache keys.
+  const { cycles: _cycles, ...legacy } = DEFAULT_LIST_FILTER;
+  assert.equal(listViewKey(legacy as typeof DEFAULT_LIST_FILTER, false), listViewKey(DEFAULT_LIST_FILTER, false));
 });
 
 test("issues normalize label groups, customers, assignee and numeric priority", () => {
