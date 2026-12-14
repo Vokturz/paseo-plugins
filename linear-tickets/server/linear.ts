@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { DEFAULT_LIST_FILTER, type CustomerRequest, type Issue, type IssueLabel, type ListFilter, type TicketDetail } from "../shared/contracts";
-import { buildContext, customerRequests, normalizeIssue, normalizeLabel, issuePage, connection, record, stateHistorySpans, label, ticketRelations } from "./context";
+import { DEFAULT_LIST_FILTER, RELATIVE_CYCLES, type CycleChoice, type CustomerRequest, type Issue, type IssueLabel, type ListFilter, type TicketDetail } from "../shared/contracts";
+import { buildContext, customerRequests, normalizeCycle, normalizeIssue, normalizeLabel, issuePage, connection, record, stateHistorySpans, label, ticketRelations } from "./context";
 import { Credentials } from "./credentials";
 
 const endpoint = "https://api.linear.app/graphql";
@@ -80,6 +80,7 @@ export const LIST_ISSUES_QUERY = `query listIssues($first: Int!, $after: String,
       team { name key }
       ${LABEL_FIELDS}
       needs(first: 10) { nodes { customer { id name } } }
+      cycle { id number name startsAt endsAt }
       relations(first: 50) { nodes { type issue { id } relatedIssue { id } } }
       inverseRelations(first: 50) { nodes { type issue { id } relatedIssue { id } } }
       createdAt
@@ -116,6 +117,7 @@ export const SEARCH_ISSUES_QUERY = `query searchIssues($term: String!, $first: I
       team { name key }
       ${LABEL_FIELDS}
       needs(first: 10) { nodes { customer { id name } } }
+      cycle { id number name startsAt endsAt }
       relations(first: 50) { nodes { type issue { id } relatedIssue { id } } }
       inverseRelations(first: 50) { nodes { type issue { id } relatedIssue { id } } }
       createdAt
@@ -159,19 +161,54 @@ export function listIssueFilter(stateNames?: string[], showClosed?: boolean, rel
   const customerIds = [...new Set(view.customerIds)].sort();
   if (customerIds.length) and.push({ needs: { some: { customer: { id: { in: customerIds } } } } });
   else if (view.anyCustomer) and.push({ customerCount: { gt: 0 } });
+  const cycles = cycleFilters(view.cycles ?? []);
+  if (cycles.length === 1) and.push(cycles[0]);
+  else if (cycles.length > 1) and.push({ or: cycles });
   if (and.length) filter.and = and;
   return filter;
 }
 
+// Relative cycles match each team's own current, next or previous cycle; the rest are IDs.
+const RELATIVE_CYCLE_FILTERS: Record<string, Record<string, unknown>> = {
+  active: { isActive: { eq: true } },
+  next: { isNext: { eq: true } },
+  previous: { isPrevious: { eq: true } },
+  none: { null: true },
+};
+function cycleFilters(cycles: string[]): Record<string, unknown>[] {
+  const chosen = [...new Set(cycles.map((item) => item.trim()).filter(Boolean))];
+  const relative = RELATIVE_CYCLES.filter((item) => chosen.includes(item)).map((item) => ({ cycle: RELATIVE_CYCLE_FILTERS[item] }));
+  const ids = chosen.filter((item) => !(RELATIVE_CYCLES as readonly string[]).includes(item)).sort();
+  return [...relative, ...(ids.length ? [{ cycle: { id: { in: ids } } }] : [])];
+}
+
 // A stable identity for one list configuration, used to key the cached first page.
+// Cycles join the key only when set, so keys cached before the cycle filter stay valid.
 export function listViewKey(view: ListFilter, showClosed: boolean): string {
-  return createHash("sha256").update(JSON.stringify([showClosed, [...view.labels].map((item) => `${item.group}\u0000${item.name}`).sort(), [...view.missingGroups].sort(), [...view.customerIds].sort(), view.anyCustomer])).digest("hex").slice(0, 24);
+  const cycles = [...new Set(view.cycles ?? [])].sort();
+  return createHash("sha256").update(JSON.stringify([showClosed, [...view.labels].map((item) => `${item.group}\u0000${item.name}`).sort(), [...view.missingGroups].sort(), [...view.customerIds].sort(), view.anyCustomer, ...(cycles.length ? [cycles] : [])])).digest("hex").slice(0, 24);
 }
 
 export const WORKSPACE_LABELS_QUERY = `query workspaceLabels($first: Int!, $after: String) {
   issueLabels(first: $first, after: $after, filter: { isGroup: { eq: false } }) {
     nodes { id name color parent { id name groupType } team { id name key } }
     pageInfo { hasNextPage endCursor }
+  }
+}`;
+
+// Cycles of the viewer's teams that ended in the last six weeks, run now, or are planned.
+export const VIEWER_CYCLES_QUERY = `query viewerCycles {
+  viewer {
+    teams(first: 50) {
+      nodes {
+        name
+        key
+        cyclesEnabled
+        cycles(first: 25, filter: { endsAt: { gt: "-P6W" } }) {
+          nodes { id number name startsAt endsAt isActive isNext isPrevious }
+        }
+      }
+    }
   }
 }`;
 
@@ -216,6 +253,7 @@ export const ISSUE_DETAIL_QUERY = `query issueDetail($id: String!) {
     project { id name identifier url }
     team { id name key }
     ${LABEL_FIELDS}
+    cycle { id number name startsAt endsAt }
     createdAt
     updatedAt
     parent { id identifier title url state { name type } assignee { id name } }
@@ -362,6 +400,27 @@ export class LinearService {
       }
       customers.sort((a, b) => a.name.localeCompare(b.name));
       return { available: true, customers };
+    });
+  }
+
+  // Teams without cycles are skipped. Sorted by start date, then team, for the picker.
+  async cycles(): Promise<{ cycles: CycleChoice[] }> {
+    return this.withKey(async (key) => {
+      const viewer = record(record(await this.post(key, VIEWER_CYCLES_QUERY, {})).viewer ?? {});
+      const cycles: CycleChoice[] = [];
+      for (const node of connection(viewer.teams ?? { nodes: [] }).nodes) {
+        if (!node || typeof node !== "object") continue;
+        const team = node as { name?: unknown; key?: unknown; cyclesEnabled?: unknown; cycles?: unknown };
+        if (team.cyclesEnabled === false) continue;
+        for (const item of connection(team.cycles ?? { nodes: [] }).nodes) {
+          const cycle = normalizeCycle(item);
+          if (!cycle) continue;
+          const flags = item as { isActive?: unknown; isNext?: unknown; isPrevious?: unknown };
+          cycles.push({ ...cycle, team: label(team.name), teamKey: label(team.key), isActive: flags.isActive === true, isNext: flags.isNext === true, isPrevious: flags.isPrevious === true });
+        }
+      }
+      cycles.sort((a, b) => a.startsAt.localeCompare(b.startsAt) || a.team.localeCompare(b.team));
+      return { cycles };
     });
   }
 

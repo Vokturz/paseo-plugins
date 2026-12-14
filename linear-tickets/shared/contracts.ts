@@ -34,6 +34,16 @@ export type IssueLabel = z.infer<typeof issueLabelSchema>;
 export const customerRefSchema = z.object({ id: z.string().min(1), name: z.string() });
 export type CustomerRef = z.infer<typeof customerRefSchema>;
 
+// The cycle a ticket is planned in. Cycles belong to a team; number is per team.
+export const issueCycleSchema = z.object({
+  id: z.string().min(1),
+  number: z.number().nullable().default(null),
+  name: z.string().default(""),
+  startsAt: z.string().default(""),
+  endsAt: z.string().default(""),
+});
+export type IssueCycle = z.infer<typeof issueCycleSchema>;
+
 export const issueSchema = z.object({
   id: z.string().min(1),
   identifier: z.string(),
@@ -52,6 +62,7 @@ export const issueSchema = z.object({
   // Optional so tickets cached by older versions (and partial references) stay valid.
   labelInfo: z.array(issueLabelSchema).optional(),
   customers: z.array(customerRefSchema).optional(),
+  cycle: issueCycleSchema.nullable().optional(),
   assignee: z.string().optional(),
   assigneeId: z.string().optional(),
   priorityValue: z.number().int().min(0).max(4).nullable().optional(),
@@ -114,6 +125,10 @@ export const disconnectRpc = defineRpc({ name: "linear.disconnect", input: z.obj
 // group that exists in several teams (each with its own IDs) filters as one: labels in the
 // same group are alternatives, different groups must all match. missingGroups selects
 // tickets carrying no label of that group, e.g. tickets nobody has categorised yet.
+// cycles are alternatives: a relative choice that works across teams ("active", "next",
+// "previous"), "none" for tickets in no cycle, or one team's cycle by ID.
+export const RELATIVE_CYCLES = ["active", "next", "previous", "none"] as const;
+export type RelativeCycle = typeof RELATIVE_CYCLES[number];
 export const labelRefSchema = z.object({ group: z.string().max(200).default(""), name: z.string().min(1).max(200) });
 export type LabelRef = z.infer<typeof labelRefSchema>;
 export const listFilterSchema = z.object({
@@ -121,9 +136,10 @@ export const listFilterSchema = z.object({
   missingGroups: z.array(z.string().min(1).max(200)).max(10).default([]),
   customerIds: z.array(z.string().min(1).max(100)).max(40).default([]),
   anyCustomer: z.boolean().default(false),
+  cycles: z.array(z.string().min(1).max(100)).max(20).default([]),
 });
 export type ListFilter = z.infer<typeof listFilterSchema>;
-export const DEFAULT_LIST_FILTER: ListFilter = { labels: [], missingGroups: [], customerIds: [], anyCustomer: false };
+export const DEFAULT_LIST_FILTER: ListFilter = { labels: [], missingGroups: [], customerIds: [], anyCustomer: false, cycles: [] };
 
 export const listIssuesRpc = defineRpc({
   name: "linear.list-issues",
@@ -226,6 +242,21 @@ export const workspaceLabelsRpc = defineRpc({
   name: "linear.labels",
   input: z.object({ refresh: z.boolean().optional() }),
   output: z.object({ labels: z.array(issueLabelSchema.extend({ team: z.string().default("") })), complete: z.boolean() }),
+});
+
+// Recent, current and upcoming cycles of the viewer's teams, for the cycle filter.
+export const cycleChoiceSchema = issueCycleSchema.extend({
+  team: z.string().default(""),
+  teamKey: z.string().default(""),
+  isActive: z.boolean().default(false),
+  isNext: z.boolean().default(false),
+  isPrevious: z.boolean().default(false),
+});
+export type CycleChoice = z.infer<typeof cycleChoiceSchema>;
+export const cyclesRpc = defineRpc({
+  name: "linear.cycles",
+  input: z.object({}),
+  output: z.object({ cycles: z.array(cycleChoiceSchema) }),
 });
 
 // Customers are optional in Linear; `available` is false when the workspace cannot list them.

@@ -19,7 +19,7 @@ export function filterIssues(issues: Issue[], query: string, status: string | nu
   const search = query.trim().toLowerCase();
   return issues.filter((issue) => (!status || issueStatus(issue) === status)
     && (dependency === "all" || (dependency === "blocking" ? issue.blockingCount > 0 : issue.blockedByCount > 0))
-    && [issue.identifier, issue.title, issue.project, issue.team, issue.status, issue.assignee ?? "", ...issue.labels, ...(issue.customers ?? []).map((customer) => customer.name)].join(" ").toLowerCase().includes(search))
+    && [issue.identifier, issue.title, issue.project, issue.team, issue.status, issue.assignee ?? "", ...issue.labels, ...(issue.customers ?? []).map((customer) => customer.name), issue.cycle ? `${issue.cycle.name} cycle ${issue.cycle.number ?? ""}` : ""].join(" ").toLowerCase().includes(search))
     .sort((a, b) => {
       if (field === "priority") {
         const left = priorityRank(a.priority), right = priorityRank(b.priority);
@@ -60,6 +60,15 @@ export function formatIssueDate(value: string) {
   return Number.isFinite(date.getTime())
     ? date.toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })
     : "No date";
+}
+
+/** "Dec 15" this year, "Jan 5, 2027" otherwise: for tags where space is short. */
+export function formatShortDate(value: string, now: number = Date.now()) {
+  // Calendar-day strings ("2026-12-15") are read as local dates, not UTC midnight.
+  const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(value) ? `${value}T00:00:00` : value);
+  if (!Number.isFinite(date.getTime())) return "No date";
+  const sameYear = date.getFullYear() === new Date(now).getFullYear();
+  return date.toLocaleDateString(undefined, sameYear ? { month: "short", day: "numeric" } : { month: "short", day: "numeric", year: "numeric" });
 }
 
 // Linear workflows are user-defined, so tone matching stays generic: keywords, not exact names.
@@ -130,6 +139,16 @@ export function priorityTone(priority: string): PriorityTone {
 
 /** Priority is only worth a badge when Linear actually set one. */
 export const hasPriority = (priority: string) => priorityTone(priority) !== "none";
+
+/** How close a due date is: overdue and due within three days get a status colour. */
+export function dueTone(dueDate: string | null, now: number = Date.now()): "overdue" | "soon" | "later" | null {
+  if (!dueDate) return null;
+  // Due dates are calendar days ("2026-12-14"); a ticket is overdue once that day has passed.
+  const end = Date.parse(`${dueDate.slice(0, 10)}T23:59:59`);
+  if (!Number.isFinite(end)) return null;
+  if (end < now) return "overdue";
+  return end - now < 3 * 86_400_000 ? "soon" : "later";
+}
 
 export function formatRelativeDate(value: string, now: number = Date.now()) {
   const time = Date.parse(value);

@@ -43,7 +43,7 @@ export function issueLabelChips(issue: Pick<Issue, "labels" | "labelInfo">): Lab
 }
 
 export function activeFilterCount(filter: ListFilter): number {
-  return filter.labels.length + filter.missingGroups.length + filter.customerIds.length + (filter.anyCustomer ? 1 : 0);
+  return filter.labels.length + filter.missingGroups.length + filter.customerIds.length + (filter.anyCustomer ? 1 : 0) + (filter.cycles?.length ?? 0);
 }
 
 export function toggleLabel(filter: ListFilter, ref: LabelRef): ListFilter {

@@ -83,9 +83,10 @@ export function MappingView({ t, projects, labels, labelsLoading, labelsError, o
 
   return <View style={{ ...t.card, gap: 14 }}>
     <SectionHeading title="Repository mappings" subtitle="Choose which Paseo project and base branch a ticket opens in." icon="FolderGit2" t={t} />
+    <Divider t={t} />
     <Text style={t.muted}>A ticket with a mapped label opens in that label’s project first. Use the labels that say which part of your system a ticket touches. When labels disagree or none are mapped, the Linear project mapping is used, then the team mapping. Those two are remembered when you start an agent.</Text>
     {labelsError && <Callout t={t} tone="danger" message={`Labels could not be loaded: ${labelsError}`} action={<Button title="Retry" icon="RefreshCw" size="sm" onPress={onRetryLabels} />} />}
-    {labelsLoading && <ActivityIndicator color={t.colors.accent} />}
+    {labelsLoading && <ActivityIndicator color={t.colors.foregroundMuted} />}
     {!labelsLoading && !labels.length && !labelsError && <Callout t={t} tone="info" message="This workspace has no labels yet." />}
     {!!labels.length && <>
       <FieldLabel title="Label group" icon="Tags" t={t} />
@@ -97,11 +98,11 @@ export function MappingView({ t, projects, labels, labelsLoading, labelsError, o
         <Icon name="Search" size={15} color={t.colors.foregroundMuted} />
         <TextInput accessibilityLabel="Search labels" value={search} onChangeText={setSearch} placeholder="Search labels…" placeholderTextColor={t.colors.foregroundMuted} style={{ color: t.colors.foreground, paddingVertical: 10, fontSize: 14, flex: 1, minWidth: 0 }} />
       </View>
-      <View style={{ borderWidth: 1, borderColor: t.colors.border, borderRadius: 12, overflow: "hidden" }}>
+      <View style={{ borderWidth: 1, borderColor: t.colors.border, borderRadius: t.radius.md, overflow: "hidden" }}>
         {rows.map((item, index) => {
           const saved = mappings[labelMappingKey(item.id)];
           const open = editing === item.id;
-          return <View key={item.id} style={{ borderTopWidth: index ? 1 : 0, borderTopColor: t.colors.border, padding: 12, gap: 10, backgroundColor: open ? t.colors.surface2 : t.colors.surface1 }}>
+          return <View key={item.id} style={{ borderTopWidth: index ? 1 : 0, borderTopColor: t.colors.border, padding: 12, gap: 10, backgroundColor: open ? t.colors.surface1 : t.colors.surface0 }}>
             <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 10 }}>
               <View style={{ flexDirection: "row", alignItems: "center", gap: 6, minWidth: 160, flex: 1 }}>
                 <LabelChip label={item.name} color={safeColor(item.color)} t={t} />
