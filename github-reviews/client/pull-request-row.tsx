@@ -12,7 +12,7 @@ import { ProjectAvailability } from "./project-availability";
 import type { useReviewLaunch } from "./review-action";
 import { reviewProgress } from "./review-outcomes";
 import { reviewPrimaryAction } from "./review-primary-action";
-import { ActionButton, Interactive } from "./ui";
+import { ActionButton, FieldLabel, Interactive, Tag } from "./ui";
 import { useReviewAgents } from "./use-review-agents";
 import { useReviewOutcomes } from "./use-review-outcomes";
 
@@ -58,72 +58,78 @@ export function PullRequestRow({ pr, match, theme, layout, navigation, configure
     }
   };
   const statusColor = progress?.status === "published" || progress?.status === "completed" ? c.statusSuccess
-    : progress?.status === "blocked" || progress?.outdated ? c.statusWarning : c.foregroundMuted;
+    : progress?.status === "blocked" || progress?.outdated ? c.statusWarning : linked.error ? c.statusDanger : c.foregroundMuted;
+  const statusIcon = state?.busy || progress?.status === "reviewing" || progress?.status === "publishing" || progress?.status === "verifying" ? "LoaderCircle"
+    : progress?.status === "published" ? "CircleCheck" : progress?.status === "completed" ? "Check" : progress?.status === "blocked" ? "OctagonAlert"
+    : progress ? "Circle" : "CircleDashed";
   const label = action.kind === "start" && state?.error ? "Retry review"
     : action.kind === "open-agent" && !navigation ? "View agent details" : action.label;
 
   return <View accessibilityElementsHidden={!visible} importantForAccessibility={visible ? "auto" : "no-hide-descendants"}
-    style={{ display: visible ? "flex" : "none", gap: 10, padding: layout.compact ? 14 : 16,
-    borderTopWidth: first ? 0 : 1, borderTopColor: c.border, backgroundColor: expanded ? c.surface0 : hovered ? c.surface2 : c.surface1 }}>
+    style={{ display: visible ? "flex" : "none", gap: 10, paddingVertical: layout.compact ? 12 : 11, paddingHorizontal: layout.compact ? 12 : 14,
+    borderTopWidth: first ? 0 : 1, borderTopColor: c.border, borderLeftWidth: 2, borderLeftColor: expanded ? c.foreground : "transparent",
+    backgroundColor: expanded ? c.surface1 : hovered ? c.surface1 : "transparent" }}>
     <View onPointerEnter={() => setHovered(true)} onPointerLeave={() => setHovered(false)}
-      style={{ flexDirection: layout.compact ? "column" : "row", alignItems: layout.compact ? "stretch" : "center", gap: 16 }}>
-      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 12, flex: layout.compact ? undefined : 1, minWidth: 0 }}>
-        <View style={{ width: 32, height: 32, borderRadius: 10, backgroundColor: c.surface0, alignItems: "center", justifyContent: "center" }}><Icon name="GitPullRequest" size={17} color={pr.draft ? c.foregroundMuted : c.statusSuccess} /></View>
-        <View style={{ flex: 1, minWidth: 0, gap: 5 }}>
+      style={{ flexDirection: layout.compact ? "column" : "row", alignItems: layout.compact ? "stretch" : "center", gap: layout.compact ? 10 : 16 }}>
+      <View style={{ flexDirection: "row", alignItems: "flex-start", gap: 10, flex: layout.compact ? undefined : 1, minWidth: 0 }}>
+        <View style={{ paddingTop: 2 }}><Icon name={pr.draft ? "GitPullRequestDraft" : "GitPullRequest"} size={15} color={pr.draft ? c.foregroundMuted : c.statusSuccess} /></View>
+        <View style={{ flex: 1, minWidth: 0, gap: 4 }}>
           <Interactive t={t} accessibilityRole="link" accessibilityLabel={`Open ${pr.repository} #${pr.number}: ${pr.title}`} onPress={onOpenPR} style={({ pressed }) => ({ justifyContent: "center", opacity: pressed ? 0.65 : 1 })}>
-            <Text numberOfLines={expanded ? undefined : 2} style={{ color: c.foreground, fontSize: 15, lineHeight: 21, fontWeight: "600" }}>{pr.title}</Text>
+            <Text numberOfLines={expanded ? undefined : 2} style={{ color: c.foreground, fontSize: 14, lineHeight: 20, fontWeight: "600" }}>{pr.title}</Text>
           </Interactive>
-          <Text style={t.muted}>{pr.repository} <Text style={{ fontWeight: "600" }}>#{pr.number}</Text> · {pr.author ? `@${pr.author}` : "Deleted account"}</Text>
-          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
-            <Text accessibilityLabel={`Pull request updated ${absoluteTime(pr.updatedAt)}`} style={t.muted}>Updated {relativeTime(pr.updatedAt, now)}</Text>
-            <View style={{ ...t.chip, backgroundColor: c.surface0, maxWidth: "100%" }}>
-              <Text style={{ color: statusColor, fontSize: 12, fontWeight: "600", lineHeight: 18 }}>{state?.busy ? "Starting review…" : progress?.label ?? (linked.loading ? "Checking reviews…" : linked.error ? "Review status unavailable" : "Not reviewed in Paseo")}</Text>
-            </View>
-            {progress?.outdated && <Text style={{ ...t.muted, color: c.statusWarning }}>New commits</Text>}
-            {pr.draft && <Text style={{ ...t.muted, color: c.statusWarning }}>Draft · local review only</Text>}
+          <Text numberOfLines={1} style={{ ...t.num, color: c.foregroundMuted }}>{pr.repository} <Text style={{ color: c.foreground, fontWeight: "600" }}>#{pr.number}</Text> · {pr.author ? `@${pr.author}` : "deleted account"} · <Text accessibilityLabel={`Pull request updated ${absoluteTime(pr.updatedAt)}`}>{relativeTime(pr.updatedAt, now)}</Text></Text>
+          <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 5, marginTop: 2 }}>
+            <Tag t={t} icon={statusIcon} color={statusColor} label={state?.busy ? "Starting review…" : progress?.label ?? (linked.loading ? "Checking…" : linked.error ? "Status unavailable" : "Not reviewed")} />
+            {progress?.outdated && <Tag t={t} icon="GitCommitHorizontal" color={c.statusWarning} label="New commits" />}
+            {pr.draft && <Tag t={t} icon="PencilLine" color={c.statusWarning} label="Draft · local only" />}
+            {linked.agents.length > 1 && <Tag t={t} icon="History" label={`${linked.agents.length} runs`} />}
+            {!expanded && pr.labels.slice(0, 3).map((tag) => <Tag key={tag} t={t} icon="Tag" label={tag} />)}
+            {!expanded && pr.labels.length > 3 && <Tag t={t} label={`+${pr.labels.length - 3}`} />}
           </View>
         </View>
       </View>
-      <View style={{ flexDirection: layout.compact ? "row" : "column", alignItems: layout.compact ? "center" : "flex-end", justifyContent: "space-between", flexWrap: "wrap", gap: 8, paddingLeft: layout.compact ? 44 : 0, maxWidth: layout.compact ? undefined : "35%" }}>
-        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 8, maxWidth: "100%" }}>
-        <ActionButton title={label} size="sm" t={t}
+      <View style={{ flexDirection: layout.compact ? "row" : "column", alignItems: layout.compact ? "center" : "flex-end", justifyContent: "space-between", flexWrap: "wrap", gap: 8, paddingLeft: layout.compact ? 25 : 0, maxWidth: layout.compact ? undefined : "38%" }}>
+        <View style={{ flexDirection: "row", alignItems: "center", flexWrap: "wrap", gap: 6, maxWidth: "100%" }}>
+        <ActionButton title={label} size="sm" t={t} chosen={action.kind === "start" || action.kind === "configure"}
           icon={action.kind === "view-review" || action.kind === "open-pr" ? "ExternalLink" : action.kind === "open-agent" ? "ArrowUpRight" : "Bot"}
           disabled={action.kind === "starting" || action.kind === "checking" || (action.kind === "configure" && !onOpenReviewer)} onPress={primary} />
-          {canLaunch && <ActionButton title={instructions.length > 0 ? "Edit instructions" : "Add instructions"} icon="MessageSquarePlus" size="sm" t={t}
+          {canLaunch && <ActionButton title={instructions.length > 0 ? "Edit instructions" : "Instructions"} icon="MessageSquarePlus" size="sm" t={t}
             disabled={state?.busy} onPress={() => setShowInstructions(true)} />}
         </View>
         <Interactive t={t} accessibilityRole="button" accessibilityLabel={`${expanded ? "Hide" : "Show"} details for ${pr.repository} #${pr.number}`}
           accessibilityState={{ expanded }} onPress={() => setExpanded(!expanded)}
-          style={({ pressed }) => ({ minHeight: t.touchTarget, paddingHorizontal: 8, flexDirection: "row", alignItems: "center", gap: 5, borderRadius: 8, backgroundColor: pressed ? c.surface2 : "transparent" })}>
-          <Text style={t.muted}>{expanded ? "Hide details" : "Details"}{linked.agents.length > 1 ? ` · ${linked.agents.length} runs` : ""}</Text>
+          style={({ pressed }) => ({ minHeight: Math.max(24, t.touchTarget), paddingHorizontal: 4, flexDirection: "row", alignItems: "center", gap: 4, borderRadius: t.radius.sm, backgroundColor: pressed ? c.surface2 : "transparent" })}>
+          <Text style={t.cap}>{expanded ? "Hide details" : "Details"}</Text>
           <Icon name={expanded ? "ChevronUp" : "ChevronDown"} size={13} color={c.foregroundMuted} />
         </Interactive>
       </View>
     </View>
     {state?.error && <Text accessibilityRole="alert" style={{ ...t.muted, color: c.statusDanger }}>{state.error}</Text>}
     {linkError && <Text accessibilityRole="alert" style={{ ...t.muted, color: c.statusDanger }}>{linkError}</Text>}
-        {canLaunch && (showInstructions || instructions.length > 0) && <View style={{ gap: 8 }}>
-          <Text style={t.label}>Extra instructions for the next run</Text>
+    {canLaunch && (showInstructions || instructions.length > 0) && <View style={{ gap: 8, paddingLeft: layout.compact ? 0 : 25 }}>
+          <FieldLabel t={t} icon="MessageSquarePlus" title="Extra instructions for the next run" />
           <TextInput accessibilityLabel="Extra instructions or context" multiline textAlignVertical="top" editable={!state?.busy}
             value={instructions} onChangeText={(value) => launcher.setInstructions(pr, value)} maxLength={MAX_REVIEW_INSTRUCTIONS_LENGTH}
             placeholder="For example: Focus on session expiry and concurrent requests."
-            placeholderTextColor={c.foregroundMuted} style={{ ...t.input, minHeight: 90, lineHeight: 20 }} />
+            placeholderTextColor={c.foregroundMuted} style={{ ...t.input, minHeight: 84, lineHeight: 19 }} />
           <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <Text style={t.muted}>{instructions.length.toLocaleString()} / {MAX_REVIEW_INSTRUCTIONS_LENGTH.toLocaleString()}</Text>
-            <ActionButton title="Clear instructions" size="sm" t={t} disabled={state?.busy} onPress={() => { launcher.setInstructions(pr, ""); setShowInstructions(false); }} />
+            <Text style={t.num}>{instructions.length.toLocaleString()} / {MAX_REVIEW_INSTRUCTIONS_LENGTH.toLocaleString()}</Text>
+            <ActionButton title="Clear" size="sm" t={t} disabled={state?.busy} onPress={() => { launcher.setInstructions(pr, ""); setShowInstructions(false); }} />
           </View>
         </View>}
-    {expanded && <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 16, gap: 16 }}>
-      <Text selectable style={t.muted}>PR updated {absoluteTime(pr.updatedAt)}</Text>
-      {currentHead && <Text selectable style={t.mono}>Current head {currentHead}</Text>}
-      <ProjectAvailability theme={theme} match={match} />
+    {expanded && <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 12, gap: 12, paddingLeft: layout.compact ? 0 : 25 }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", gap: layout.compact ? 12 : 28 }}>
+        <Spec t={t} label="Updated" value={absoluteTime(pr.updatedAt)} />
+        {currentHead && <Spec t={t} label="Head" value={currentHead.slice(0, 12)} mono />}
+        <View style={{ gap: 4, minWidth: 140 }}><Text style={t.cap}>Local project</Text><ProjectAvailability theme={theme} match={match} /></View>
+      </View>
       {projects.length > 1 && <ChoicePicker label="Review project" placeholder="Select a local project" icon="Folder" t={t} size="sm"
         value={projectId} disabled={state?.busy} onChange={setSelection}
         options={projects.map((project) => ({ id: project.projectId, label: project.name, description: project.path }))} />}
-      {pr.labels.length > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
-        {pr.labels.map((tag) => <Text key={tag} style={{ ...t.muted, fontSize: 11, backgroundColor: c.surface2, borderRadius: 8, paddingHorizontal: 7, paddingVertical: 2 }}>{tag}</Text>)}
+      {pr.labels.length > 0 && <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 5 }}>
+        {pr.labels.map((tag) => <Tag key={tag} t={t} icon="Tag" label={tag} />)}
       </View>}
-      {pr.draft && <Text style={{ ...t.muted, color: c.statusWarning }}>This run saves findings locally and cannot publish to GitHub. Start a new run after marking the PR ready if you want to publish.</Text>}
+      {pr.draft && <Text style={{ ...t.muted, borderLeftWidth: 2, borderLeftColor: c.statusWarning, paddingLeft: 8 }}>This run saves findings locally and cannot publish to GitHub. Start a new run after marking the PR ready if you want to publish.</Text>}
       {canLaunch && <>
 
         {hasReview && <ActionButton title={state?.error ? "Retry review" : pr.draft ? "Review draft again locally" : "Run again"} icon="RotateCcw" size="sm" t={t}
@@ -137,16 +143,19 @@ export function PullRequestRow({ pr, match, theme, layout, navigation, configure
         <ActionButton title="Reload review agents" icon="RefreshCw" size="sm" t={t} disabled={linked.loading} onPress={() => void linked.refresh()} />
       </View>}
       {outcomes.error && <Text accessibilityRole="alert" style={{ ...t.muted, color: c.statusWarning }}>{outcomes.error}</Text>}
-      {linked.agents.length > 0 && <View style={{ gap: 10 }}>
-        <Text style={t.label}>Review history · {linked.agents.length} {linked.agents.length === 1 ? "run" : "runs"}</Text>
+      {linked.agents.length > 0 && <View style={{ gap: 8 }}>
+        <FieldLabel t={t} icon="History" title="Review history" hint={`${linked.agents.length} ${linked.agents.length === 1 ? "run" : "runs"}`} />
         {linked.agents.map((agent) => {
           const history = reviewProgress(agent, outcomes.runs, currentHead);
-          return <View key={agent.id} style={{ gap: 5, padding: 10, borderRadius: 10, backgroundColor: c.surface0 }}>
+          const tone = history.status === "published" || history.status === "completed" ? c.statusSuccess : history.status === "blocked" || history.outdated ? c.statusWarning : c.border;
+          return <View key={agent.id} style={{ gap: 5, paddingVertical: 8, paddingHorizontal: 10, borderWidth: 1, borderColor: c.border, borderLeftWidth: 2, borderLeftColor: tone, borderRadius: t.radius.sm, backgroundColor: c.surface0 }}>
             <Text style={t.strong}>{agent.title || `Agent ${agent.id.slice(0, 8)}`}</Text>
-            <Text style={t.muted}>{history.label} · {agent.status} · {relativeTime(agent.updatedAt, now)}</Text>
-            <Text selectable style={t.muted}>Updated {absoluteTime(agent.updatedAt)}</Text>
-            {history.headSha && <Text selectable style={t.mono}>Reviewed commit {history.headSha}</Text>}
-            {history.outdated && <Text style={{ ...t.muted, color: c.statusWarning }}>New commits since this review</Text>}
+            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 5 }}>
+              <Tag t={t} label={history.label} color={tone === c.border ? undefined : tone} />
+              <Tag t={t} label={agent.status} />
+              <Text accessibilityLabel={`Updated ${absoluteTime(agent.updatedAt)}`} style={t.num}>{relativeTime(agent.updatedAt, now)}</Text>
+            </View>
+            {history.headSha && <Text selectable style={t.num}>Reviewed commit {history.headSha.slice(0, 12)}{history.outdated ? " · new commits since" : ""}</Text>}
             {history.reason && <Text style={t.muted}>{history.reason}</Text>}
             <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
               {navigation ? <ActionButton title="Open agent" icon="ArrowUpRight" size="sm" t={t} onPress={() => navigation.openAgent({ agentId: agent.id })} />
@@ -160,5 +169,12 @@ export function PullRequestRow({ pr, match, theme, layout, navigation, configure
       <ActionButton title="Open pull request on GitHub" icon="ExternalLink" size="sm" t={t} onPress={onOpenPR} />
       {state?.busy && <Text style={t.muted}>Fetching PR commits and creating an isolated worktree…</Text>}
     </View>}
+  </View>;
+}
+
+function Spec({ t, label, value, mono = false }: { t: ReturnType<typeof tokensFor>; label: string; value: string; mono?: boolean }) {
+  return <View style={{ gap: 4, minWidth: 120 }}>
+    <Text style={t.cap}>{label}</Text>
+    <Text selectable style={mono ? t.num : { ...t.muted, color: t.colors.foreground }}>{value}</Text>
   </View>;
 }

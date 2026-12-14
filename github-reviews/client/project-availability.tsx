@@ -7,9 +7,9 @@ export function ProjectAvailability({ theme, match }: { theme: PluginSurfaceProp
   const c = theme.colors;
   if (match?.status === "available") return <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 6 }}>
     {match.projects.map((project) => <View key={project.projectId} accessibilityLabel={`Local project ${project.name}, ${project.path}`}
-      style={{ flexDirection: "row", alignItems: "center", gap: 5, maxWidth: "100%", borderRadius: 8, paddingHorizontal: 8, paddingVertical: 4, backgroundColor: c.surface2 }}>
-      <Icon name="FolderCheck" size={13} color={c.statusSuccess} />
-      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12, flexShrink: 1 }}>Project: {project.name}</Text>
+      style={{ flexDirection: "row", alignItems: "center", gap: 5, maxWidth: "100%", borderRadius: 2, borderWidth: 1, borderColor: c.border, paddingHorizontal: 6, paddingVertical: 2 }}>
+      <Icon name="FolderCheck" size={12} color={c.statusSuccess} />
+      <Text numberOfLines={1} style={{ color: c.foreground, fontSize: 12, flexShrink: 1 }}>{project.name}</Text>
     </View>)}
   </View>;
   const unknown = !match || match.status === "unknown";

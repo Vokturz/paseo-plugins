@@ -50,7 +50,7 @@ export function OwnerPicker({ t, selected, onChange, disabled }: {
   }, [load]);
 
   return <View style={{ gap: 10 }}>
-    <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }} contentContainerStyle={{ padding: 4 }}>
+    <ScrollView nestedScrollEnabled style={{ maxHeight: 260 }} contentContainerStyle={{ padding: 2 }}>
       <ChoiceGrid>
         <FilterChoice t={t} label="All owners" icon="Globe" checked={selected.length === 0} onPress={() => onChange([])} disabled={disabled} />
         {ownerChoices(available, selected).map((owner) => {
@@ -63,13 +63,13 @@ export function OwnerPicker({ t, selected, onChange, disabled }: {
         })}
       </ChoiceGrid>
     </ScrollView>
-    <Text style={{ color: c.foregroundMuted, fontSize: 12, lineHeight: 19 }}>Choose repository owners to include. All owners removes this restriction.</Text>
-    {loading && <ActivityIndicator accessibilityLabel="Loading organizations and users" size="small" color={c.accent} />}
+    <Text style={t.muted}>Choose repository owners to include. All owners removes this restriction.</Text>
+    {loading && <ActivityIndicator accessibilityLabel="Loading organizations and users" size="small" color={c.foregroundMuted} />}
     {error && <Text accessibilityRole="alert" style={{ color: c.statusDanger, fontSize: 12 }}>{error}</Text>}
     {(error || nextPage !== null) && <Interactive t={t} accessibilityRole="button" disabled={loading || disabled}
       accessibilityState={{ disabled: loading || disabled }} onPress={() => void load(error ? retryPage.current : nextPage!)}
-      style={{ alignSelf: "flex-start", minHeight: Math.max(38, t.touchTarget), justifyContent: "center", paddingHorizontal: 12, borderWidth: 1, borderColor: c.border, borderRadius: 9, opacity: loading || disabled ? 0.45 : 1 }}>
-      <Text style={{ color: c.foreground, fontSize: 13 }}>{error ? "Retry loading owners" : "Load more owners"}</Text>
+      style={{ alignSelf: "flex-start", minHeight: Math.max(28, t.touchTarget), justifyContent: "center", paddingHorizontal: 8, borderWidth: 1, borderColor: c.border, borderRadius: t.radius.md, opacity: loading || disabled ? 0.45 : 1 }}>
+      <Text style={t.cap}>{error ? "Retry loading owners" : "Load more owners"}</Text>
     </Interactive>}
   </View>;
 }

@@ -7,7 +7,7 @@ import { MAX_REVIEW_PROMPT_LENGTH, reviewerSchema, reviewerSettings, type Review
 import { defaultReviewPromptRpc } from "../shared/contracts";
 import { ChoicePicker } from "./choice-picker";
 import { tokensFor } from "./design";
-import { Button, Callout, Divider, FieldLabel, ProviderMark, SectionHeading, Skeleton, SurfaceProvider } from "./ui";
+import { Button, Callout, FieldLabel, ProviderMark, SectionHeading, Skeleton, SurfaceHeader, SurfaceProvider } from "./ui";
 import { loadReviewerModels, reasoningForModel, reviewerOptionsIssue, selectedReviewerModel, type ReviewerMode, type ReviewerModel } from "../shared/reviewer-models";
 
 type ReviewerDraft = Omit<ReviewerConfig, "prompt"> & { prompt: string; useDefaultPrompt: boolean; revision: string };
@@ -99,23 +99,12 @@ export function ReviewerSetupSurface({ theme, layout, onBack }: PluginSurfacePro
     : !activeModel ? "Choose an available model." : optionsIssue ? "Choose available agent mode and reasoning options." : !draft.prompt.trim() ? "Add review instructions." : "Model selected. Ready to save.";
 
   return <SurfaceProvider t={t} busy={settings.saving}><ScrollView style={{ flex: 1, backgroundColor: c.surface0 }} keyboardShouldPersistTaps="handled"
-    contentContainerStyle={{ padding: layout.compact ? 16 : 28, gap: layout.compact ? 18 : 22, width: "100%", maxWidth: 1280, alignSelf: "center" }}>
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 16, paddingBottom: 20, borderBottomWidth: 1, borderBottomColor: c.border }}>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 15, flex: 1, minWidth: 230 }}>
-          <View style={{ width: 52, height: 52, borderRadius: 17, backgroundColor: c.surface1, borderWidth: 1, borderColor: c.border, alignItems: "center", justifyContent: "center" }}>
-            <Icon name="GitPullRequest" size={26} color={c.accent} />
-          </View>
-          <View style={{ gap: 3, flex: 1 }}>
-            <Text style={{ ...t.eyebrow, textTransform: "uppercase" }}>GitHub · Code review</Text>
-            <Text accessibilityRole="header" style={t.title}>Reviewer setup</Text>
-            <Text style={t.muted}>Choose who reviews and what to look for.</Text>
-          </View>
-        </View>
-        <Button title="Back to pull requests" icon="ArrowLeft" onPress={onBack} />
-      </View>
+    contentContainerStyle={{ padding: layout.compact ? 14 : 24, gap: layout.compact ? 14 : 18, width: "100%", maxWidth: 1280, alignSelf: "center" }}>
+      <SurfaceHeader t={t} caption="GitHub · Code review" title="Reviewer setup" icon="Bot" actions={<Button title="Back to pull requests" icon="ArrowLeft" onPress={onBack} />} />
+      <Text style={t.muted}>Choose who reviews and what to look for. Saved on this host and shared across both pull request lists.</Text>
 
       {settings.status === "loading" && <View style={{ flexDirection: "row", alignItems: "center", gap: 9 }}>
-        <ActivityIndicator accessibilityLabel="Loading reviewer settings" color={c.accent} /><Text style={t.muted}>Loading reviewer settings…</Text>
+        <ActivityIndicator accessibilityLabel="Loading reviewer settings" color={c.foregroundMuted} /><Text style={t.muted}>Loading reviewer settings…</Text>
       </View>}
       {defaultError && <Callout t={t} tone="danger" message={defaultError} action={<Button title="Reload default prompt" icon="RefreshCw" size="sm" disabled={defaultLoading} onPress={() => void reloadDefaultPrompt()} />} />}
       {!draft && settings.status === "ready" && defaultLoading && <Text style={t.muted}>Loading default review prompt…</Text>}
@@ -129,7 +118,7 @@ export function ReviewerSetupSurface({ theme, layout, onBack }: PluginSurfacePro
 
       {draft && <View style={{ flexDirection: layout.compact ? "column" : "row", gap: 18, alignItems: "flex-start" }}>
         <View style={{ ...t.card, gap: 14, flex: layout.compact ? undefined : 1, width: layout.compact ? "100%" : undefined, minWidth: 0 }}>
-          <SectionHeading title="Set your reviewer up" subtitle="Choose who takes the lead." icon="Bot" t={t} />
+          <SectionHeading index={1} title="Reviewer" subtitle="The provider and model that run each review." t={t} />
           {modelsError && <Callout t={t} message={modelsError} action={<Button title="Reload" icon="RefreshCw" size="sm" disabled={modelsLoading} onPress={() => void reloadModels()} />} />}
           <FieldLabel title="Provider" icon="Bot" hint={`${models.length} model${models.length === 1 ? "" : "s"} available`} t={t} />
           <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
@@ -137,7 +126,7 @@ export function ReviewerSetupSurface({ theme, layout, onBack }: PluginSurfacePro
               title={`${provider} · ${models.filter((model) => model.provider === provider).length}`} chosen={draft.provider === provider} disabled={modelsLoading}
               onPress={() => { if (draft.provider !== provider) change({ provider, model: null, modeId: null, thinkingOptionId: null }); }} />)}
           </View>
-          {modelsLoading && <View accessibilityLabel="Loading reviewer models" style={{ gap: 9 }}><Skeleton t={t} width="40%" height={12} /><Skeleton t={t} width="100%" height={48} radius={10} /></View>}
+          {modelsLoading && <View accessibilityLabel="Loading reviewer models" style={{ gap: 9 }}><Skeleton t={t} width="40%" height={12} /><Skeleton t={t} width="100%" height={40} radius={4} /></View>}
           {!modelsLoading && !models.length && <Callout t={t} tone="info" message="Configure an agent provider in Paseo, then reload the models." />}
           {draft.provider && draft.model && !activeModel && !modelsLoading && <Callout t={t} message={`Saved model ${draft.provider} / ${draft.model} is unavailable. Reload models or choose another.`} />}
           {draft.provider && <>
@@ -164,31 +153,26 @@ export function ReviewerSetupSurface({ theme, layout, onBack }: PluginSurfacePro
             {optionsIssue && <Callout t={t} message={optionsIssue} />}
           </>}
           <Button title="Reload models" icon="RefreshCw" size="sm" disabled={modelsLoading} onPress={() => void reloadModels()} />
-          <Divider t={t} spaced />
-          <View style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
-            <Icon name="HardDrive" size={13} color={c.foregroundMuted} />
-            <Text style={{ ...t.muted, flex: 1 }}>Saved on this host and shared across both PR lists.</Text>
-          </View>
         </View>
 
         <View style={{ ...t.card, gap: 14, flex: layout.compact ? undefined : 1, width: layout.compact ? "100%" : undefined, minWidth: 0 }}>
-          <SectionHeading title="Review instructions" subtitle="Tell the reviewer what matters for your code." icon="PenLine" t={t} />
+          <SectionHeading index={2} title="Review instructions" subtitle="Tell the reviewer what matters for your code." t={t} />
           <FieldLabel title="Review prompt" icon="MessageSquare" t={t} />
           <Text style={t.muted}>{draft.useDefaultPrompt ? "Using DEFAULT_REVIEW_PROMPT.md. Reviews read the current file at launch and may publish confirmed findings to GitHub." : "Using your custom prompt. It controls the review instructions and GitHub publication."}</Text>
           <TextInput accessibilityLabel="Review prompt" value={draft.prompt} onChangeText={(prompt) => change({ prompt, useDefaultPrompt: false })} multiline textAlignVertical="top"
             editable={!settings.saving} maxLength={MAX_REVIEW_PROMPT_LENGTH} placeholder="How the reviewer should examine this pull request…" placeholderTextColor={c.foregroundMuted}
-            style={{ ...t.input, ...t.mono, minHeight: 300, textAlignVertical: "top" }} />
+            style={{ ...t.input, ...t.mono, fontSize: 12, minHeight: 300, textAlignVertical: "top" }} />
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
-            <Text style={t.muted}>{draft.prompt.length.toLocaleString()} / {MAX_REVIEW_PROMPT_LENGTH.toLocaleString()} characters</Text>
+            <Text style={t.num}>{draft.prompt.length.toLocaleString()} / {MAX_REVIEW_PROMPT_LENGTH.toLocaleString()}</Text>
             <Button title="Restore default prompt" icon="RotateCcw" size="sm" disabled={defaultLoading} onPress={() => void reloadDefaultPrompt().then((prompt) => { if (prompt !== null) change({ prompt, useDefaultPrompt: true }); })} />
           </View>
           {conflict && <Callout t={t} message="Reviewer settings changed in another client. Discard your changes to load the latest saved setup." />}
           {error && <Callout t={t} tone="danger" message={error} />}
           {settings.saveError && <Callout t={t} tone="danger" message={settings.saveError} action={<Button title="Reload" icon="RefreshCw" size="sm" onPress={() => void settings.reload()} />} />}
-          <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 16, marginTop: 4, gap: 12 }}>
+          <View style={{ borderTopWidth: 1, borderTopColor: c.border, paddingTop: 12, marginTop: 4, gap: 10 }}>
             <View accessibilityLiveRegion="polite" style={{ flexDirection: "row", alignItems: "center", gap: 7 }}>
               <Icon name={saved || canSave ? "CircleCheck" : "CircleDashed"} size={14} color={saved || canSave ? c.statusSuccess : c.foregroundMuted} />
-              <Text style={{ ...t.muted, flex: 1 }}>{saved ? "Reviewer setup saved locally." : readyMessage}</Text>
+              <Text style={{ ...t.cap, flex: 1, color: saved || canSave ? c.foreground : c.foregroundMuted }}>{saved ? "Reviewer setup saved locally." : readyMessage}</Text>
             </View>
             <Button title={settings.saving ? "Saving…" : "Save reviewer setup"} icon="Check" primary stretch disabled={!canSave} onPress={() => void save()} />
             <Button title="Discard changes" icon="Undo2" size="sm" onPress={() => { setDraft(null); setError(null); setSaved(false); }} />
